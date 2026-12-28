@@ -66,7 +66,7 @@ Git
 
 État du projet
 
-Phase actuelle : phase 2 — Software Inventory développé, validation Ubuntu à venir.
+Phase actuelle : phase 3 — Data Engine implémenté, validation Ubuntu à venir.
 
 Modules développés
 
@@ -77,12 +77,22 @@ Modules développés
 - NODEX Software Inventory : inventaire des paquets DPKG, Snap et Flatpak, des
   paquets Python et npm accessibles, et détection limitée d'applications
   manuelles. Les outils indisponibles et erreurs sont indiqués dans le JSON.
+- NODEX Data Engine : centralise les données du collecteur et de l'inventaire,
+  normalise les erreurs et dates, compare les inventaires et prépare des
+  événements déterministes basés sur des seuils configurables.
 
 État du Software Inventory
 
 - Module implémenté et testé sous Windows avec des commandes et chemins simulés.
 - La validation des commandes réelles sur Ubuntu reste à effectuer dans la VM.
 - Le module est en lecture seule et ne nécessite pas de privilèges `sudo`.
+
+État du Data Engine
+
+- Phase 3 implémentée et testée sous Windows avec des collectes simulées.
+- La validation des collecteurs réels reste à effectuer dans la VM Ubuntu.
+- Aucune base de données ni intégration OpenClaw n'est développée dans cette
+  phase.
 
 Technologies utilisées
 
@@ -94,7 +104,8 @@ Technologies utilisées
 
 Les autres fonctionnalités seront développées progressivement. Le collecteur
 est documenté dans `nodex_engine/collector/README.md` et l'inventaire logiciel
-dans `nodex_engine/inventory/README.md`.
+dans `nodex_engine/inventory/README.md`. Le Data Engine sera documenté dans
+`nodex_engine/processing/README.md`.
 
 Projet Hackathon
 
