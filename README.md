@@ -66,7 +66,7 @@ Git
 
 État du projet
 
-Phase actuelle : développement du premier module, le collecteur de données Linux.
+Phase actuelle : phase 2 — Software Inventory développé, validation Ubuntu à venir.
 
 Modules développés
 
@@ -74,6 +74,15 @@ Modules développés
   CPU, mémoire, disques, réseau, processus et services systemd. Il produit un
   résultat JSON et signale les sections indisponibles sans interrompre les
   autres collectes.
+- NODEX Software Inventory : inventaire des paquets DPKG, Snap et Flatpak, des
+  paquets Python et npm accessibles, et détection limitée d'applications
+  manuelles. Les outils indisponibles et erreurs sont indiqués dans le JSON.
+
+État du Software Inventory
+
+- Module implémenté et testé sous Windows avec des commandes et chemins simulés.
+- La validation des commandes réelles sur Ubuntu reste à effectuer dans la VM.
+- Le module est en lecture seule et ne nécessite pas de privilèges `sudo`.
 
 Technologies utilisées
 
@@ -84,7 +93,8 @@ Technologies utilisées
   encore développée dans cette phase.
 
 Les autres fonctionnalités seront développées progressivement. Le collecteur
-est documenté dans `nodex_engine/collector/README.md`.
+est documenté dans `nodex_engine/collector/README.md` et l'inventaire logiciel
+dans `nodex_engine/inventory/README.md`.
 
 Projet Hackathon
 
