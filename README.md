@@ -66,9 +66,25 @@ Git
 
 État du projet
 
-Phase actuelle : initialisation du projet et préparation de l'architecture.
+Phase actuelle : développement du premier module, le collecteur de données Linux.
 
-Les fonctionnalités seront développées progressivement, en commençant par le collecteur de données Linux.
+Modules développés
+
+- NODEX Engine : un collecteur système récupère les informations générales,
+  CPU, mémoire, disques, réseau, processus et services systemd. Il produit un
+  résultat JSON et signale les sections indisponibles sans interrompre les
+  autres collectes.
+
+Technologies utilisées
+
+- Python 3 et psutil pour les informations système.
+- systemctl pour lire l'état des services systemd.
+- Pytest pour les tests automatisés.
+- OpenClaw est le framework prévu pour l'agent IA ; aucune intégration n'est
+  encore développée dans cette phase.
+
+Les autres fonctionnalités seront développées progressivement. Le collecteur
+est documenté dans `nodex_engine/collector/README.md`.
 
 Projet Hackathon
 
