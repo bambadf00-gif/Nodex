@@ -71,7 +71,7 @@ def collect_cpu_info():
         load_average = list(os.getloadavg())
 
     return {
-        "usage_percent": psutil.cpu_percent(interval=0.1),
+        "usage_percent": psutil.cpu_percent(interval=0.5),
         "logical_cores": psutil.cpu_count(logical=True),
         "load_average": load_average,
     }

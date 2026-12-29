@@ -16,6 +16,19 @@ d'administration.
   l'API s'exécute.
 - `report` : rapport des phases 1 à 3.
 - `analysis` : incidents de la phase 4.
+- `alerts` : alertes déterministes extraites des journaux systemd récents.
+- `alerts_error` : erreur explicite si les journaux ne sont pas accessibles.
+
+La surveillance lit `journalctl` sans shell ni `sudo`, avec un maximum de 500
+entrées de la dernière heure. Elle détecte les échecs SSH répétés par source,
+une connexion réussie après ces échecs depuis la même source, les utilisateurs
+SSH inconnus, les échecs d'authentification sudo et les services signalés en
+échec par systemd. Les preuves renvoyées masquent les comptes, sources et noms
+de service; les recommandations sont fixes et aucune IA n'est appelée. Si
+`journalctl` manque, expire ou refuse l'accès, `alerts_error` explique que la
+surveillance n'est pas disponible plutôt que de présenter l'absence d'alertes
+comme un résultat fiable. Les droits de lecture du journal dépendent de
+l'utilisateur exécutant l'API.
 
 L'endpoint exige un jeton Bearer dans `NODEX_API_TOKEN`. Configurez ce jeton
 dans l'environnement du processus; ne le placez pas dans le dépôt. Si le jeton
@@ -66,7 +79,8 @@ L'API garde en mémoire les deux rapports précédents nécessaires à la règle
 CPU/RAM (trois mesures consécutives au total) ainsi que la liste d'incidents.
 Cet historique est perdu au redémarrage du processus; aucune base de données
 n'est utilisée. Une seule requête est traitée à la fois pour éviter de
-corrompre cet historique.
+corrompre cet historique. Les alertes de journal sont recalculées depuis la
+fenêtre glissante d'une heure à chaque requête.
 
 Les services ne sont suivis que si `NODEX_MONITORED_SERVICES` les nomme. La
 collecte réelle dépend des permissions disponibles; les erreurs partielles
@@ -78,7 +92,7 @@ tant que les phases précédentes ne fournissent pas leur historique.
 Depuis la racine du dépôt :
 
 ```bash
-python3 -m pytest tests/test_backend.py
+python3 -m pytest tests/test_backend.py tests/test_log_alerts.py
 ```
 
 Les tests remplacent la collecte par des rapports simulés et ne contactent ni

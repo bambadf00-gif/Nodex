@@ -1,0 +1,498 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { PageHeader } from "../components/PageHeader";
+
+type UsageMetric = {
+  usage_percent?: number | null;
+};
+
+type Partition = {
+  mountpoint?: string;
+  usage_percent?: number | null;
+};
+
+type Incident = {
+  id?: string;
+  type?: string;
+  title?: string;
+  severity?: string;
+  status?: string;
+};
+
+type LogAlert = {
+  id: string;
+  title: string;
+  severity: "critical" | "high" | "medium";
+  date: string;
+  count: number;
+  evidence: string;
+  recommendation: string;
+};
+
+type StatusPayload = {
+  timestamp?: string;
+  simulation: boolean;
+  report: {
+    metrics?: {
+      cpu?: UsageMetric | null;
+      memory?: UsageMetric | null;
+      disk?: { partitions?: Partition[] } | null;
+    } | null;
+    software_inventory?: { total?: number | null } | null;
+    summary?: { total_software?: number | null };
+    sources?: {
+      system_collector?: { status?: string };
+      software_inventory?: { status?: string };
+    };
+  };
+  analysis: {
+    incidents?: Incident[];
+    summary?: { active_incidents?: number };
+  };
+  alerts?: LogAlert[];
+  alerts_error?: string | null;
+};
+
+type MetricCardProps = {
+  label: string;
+  value: string;
+  detail: string;
+  accent?: "green" | "amber" | "red";
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isLogAlert(value: unknown): value is LogAlert {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.title === "string" &&
+    (value.severity === "critical" ||
+      value.severity === "high" ||
+      value.severity === "medium") &&
+    typeof value.date === "string" &&
+    typeof value.count === "number" &&
+    typeof value.evidence === "string" &&
+    typeof value.recommendation === "string"
+  );
+}
+
+function isStatusPayload(value: unknown): value is StatusPayload {
+  return (
+    isRecord(value) &&
+    typeof value.simulation === "boolean" &&
+    isRecord(value.report) &&
+    isRecord(value.analysis) &&
+    (value.alerts === undefined ||
+      (Array.isArray(value.alerts) && value.alerts.every(isLogAlert))) &&
+    (value.alerts_error === undefined ||
+      value.alerts_error === null ||
+      typeof value.alerts_error === "string")
+  );
+}
+
+function asPercent(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function formatPercent(value: number | null): string {
+  return value === null
+    ? "Indisponible"
+    : `${value.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} %`;
+}
+
+function formatTimestamp(value: string | undefined): string {
+  if (!value) return "Heure non fournie";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Heure non fournie";
+  return new Intl.DateTimeFormat("fr-FR", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+function formatUpdateTime(value: Date | null): string {
+  if (!value) return "En attente";
+  return new Intl.DateTimeFormat("fr-FR", {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  }).format(value);
+}
+
+function MetricCard({ label, value, detail, accent = "green" }: MetricCardProps) {
+  return (
+    <article className={`metric-card metric-card--${accent}`}>
+      <p className="metric-card__label">{label}</p>
+      <p className="metric-card__value">{value}</p>
+      <p className="metric-card__detail">{detail}</p>
+    </article>
+  );
+}
+
+function severityLabel(severity: LogAlert["severity"]): string {
+  if (severity === "critical") return "Critique";
+  if (severity === "high") return "Élevée";
+  return "Moyenne";
+}
+
+function errorText(status: number, detail: unknown): string {
+  if (status === 401) return "Jeton invalide ou absent. Vérifie le jeton saisi.";
+  if (status === 503) return "L’authentification de l’API n’est pas configurée.";
+  if (typeof detail === "string" && detail.length > 0) return detail;
+  return `L’API a répondu avec le statut HTTP ${status}.`;
+}
+
+export function Overview() {
+  const [token, setToken] = useState("");
+  const [data, setData] = useState<StatusPayload | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const requestInFlight = useRef(false);
+  const requestVersion = useRef(0);
+
+  const refreshStatus = useCallback(async (bearerToken: string) => {
+    if (requestInFlight.current) return;
+    requestInFlight.current = true;
+    const version = requestVersion.current;
+    setLoading(true);
+    setError("");
+
+    try {
+      const response = await fetch("/api/v1/status", {
+        headers: { Authorization: `Bearer ${bearerToken}` },
+      });
+      const body: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        if (version === requestVersion.current) {
+          setError(
+            errorText(
+              response.status,
+              isRecord(body) ? body.detail : undefined,
+            ),
+          );
+        }
+        return;
+      }
+      if (!isStatusPayload(body)) {
+        if (version === requestVersion.current) {
+          setError("La réponse de l’API ne contient pas l’état NODEX attendu.");
+        }
+        return;
+      }
+      if (version === requestVersion.current) {
+        setData(body);
+        setLastUpdatedAt(new Date());
+        setAutoRefreshEnabled(true);
+      }
+    } catch {
+      if (version === requestVersion.current) {
+        setError(
+          "API injoignable. Vérifie le réseau privé et l’adresse du backend.",
+        );
+      }
+    } finally {
+      requestInFlight.current = false;
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!autoRefreshEnabled || paused || !token.trim()) return;
+
+    const timer = window.setInterval(() => {
+      void refreshStatus(token.trim());
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [autoRefreshEnabled, paused, refreshStatus, token]);
+
+  async function refresh(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const bearerToken = token.trim();
+    if (!bearerToken) {
+      requestVersion.current += 1;
+      setData(null);
+      setLastUpdatedAt(null);
+      setAutoRefreshEnabled(false);
+      setError("Saisis le jeton API pour charger l’état du serveur.");
+      return;
+    }
+
+    await refreshStatus(bearerToken);
+  }
+
+  const metrics = data?.report.metrics;
+  const cpu = asPercent(metrics?.cpu?.usage_percent);
+  const memory = asPercent(metrics?.memory?.usage_percent);
+  const partitions = metrics?.disk?.partitions;
+  const diskValues = Array.isArray(partitions)
+    ? partitions
+        .map((partition) => asPercent(partition.usage_percent))
+        .filter((value): value is number => value !== null)
+    : [];
+  const disk = diskValues.length > 0 ? Math.max(...diskValues) : null;
+
+  const softwareTotal =
+    data?.report.summary?.total_software ??
+    data?.report.software_inventory?.total;
+  const softwareAvailable =
+    typeof softwareTotal === "number" && Number.isFinite(softwareTotal);
+
+  const incidents = data?.analysis.incidents;
+  const activeIncidents =
+    typeof data?.analysis.summary?.active_incidents === "number"
+      ? data.analysis.summary.active_incidents
+      : Array.isArray(incidents)
+        ? incidents.filter((incident) => incident.status === "active").length
+        : null;
+
+  const alertSeverityOrder = { critical: 0, high: 1, medium: 2 };
+  const logAlerts = [...(data?.alerts ?? [])].sort(
+    (first, second) =>
+      alertSeverityOrder[first.severity] - alertSeverityOrder[second.severity] ||
+      Date.parse(second.date) - Date.parse(first.date),
+  );
+  const systemSource = data?.report.sources?.system_collector?.status;
+  const inventorySource = data?.report.sources?.software_inventory?.status;
+  const isPartial = systemSource === "partial" || inventorySource === "partial";
+
+  return (
+    <div className="app-shell">
+      <PageHeader title="NODEX · Vue d’ensemble" />
+
+      <main className="dashboard">
+        <section className="intro">
+          <div>
+            <p className="eyebrow">Surveillance du serveur</p>
+            <h2>État du système</h2>
+            <p className="intro__description">
+              Les indicateurs ne s’affichent qu’après une réponse de l’API.
+            </p>
+          </div>
+          <div className="source-badge" role="status">
+            <span className={`source-badge__dot${data ? " is-online" : ""}`} />
+            {data
+              ? data.simulation
+                ? "Données simulées"
+                : "Données réelles"
+              : "En attente de l’API"}
+          </div>
+        </section>
+
+        <form className="connection-card" onSubmit={refresh}>
+          <label className="token-field">
+            <span>Jeton API</span>
+            <input
+              type="password"
+              value={token}
+              onChange={(event) => {
+                requestVersion.current += 1;
+                setToken(event.target.value);
+                setData(null);
+                setLastUpdatedAt(null);
+                setAutoRefreshEnabled(false);
+                setPaused(false);
+                setError("");
+              }}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Saisis ton jeton"
+              aria-label="Jeton API"
+            />
+          </label>
+          <button className="refresh-button" type="submit" disabled={loading}>
+            {loading ? "Chargement…" : "Actualiser"}
+          </button>
+          {autoRefreshEnabled ? (
+            <button
+              className="pause-button"
+              type="button"
+              onClick={() => setPaused((current) => !current)}
+            >
+              {paused ? "Reprendre" : "Pause"}
+            </button>
+          ) : null}
+        </form>
+
+        {autoRefreshEnabled ? (
+          <p className="updated-at" role="status">
+            Actualisation automatique toutes les 10 secondes ·{" "}
+            {paused ? "En pause" : "Active"}
+          </p>
+        ) : null}
+        {error ? (
+          <p className="notice notice--error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        {data ? (
+          <p className="updated-at" role="status">
+            Dernière mise à jour : {formatUpdateTime(lastUpdatedAt)} · Collecte API :{" "}
+            {formatTimestamp(data.timestamp)}
+            {isPartial ? " · Collecte partielle signalée par l’API" : ""}
+          </p>
+        ) : null}
+
+        <section className="metrics-grid" aria-label="Indicateurs du serveur">
+          <MetricCard
+            label="CPU"
+            value={formatPercent(cpu)}
+            detail={cpu === null ? "Mesure non fournie" : "Utilisation"}
+          />
+          <MetricCard
+            label="RAM"
+            value={formatPercent(memory)}
+            detail={memory === null ? "Mesure non fournie" : "Utilisation"}
+            accent="amber"
+          />
+          <MetricCard
+            label="Disque"
+            value={formatPercent(disk)}
+            detail={
+              disk === null
+                ? "Mesure non fournie"
+                : `Maximum sur ${diskValues.length} volume${diskValues.length === 1 ? "" : "s"}`
+            }
+            accent="amber"
+          />
+          <MetricCard
+            label="Logiciels"
+            value={softwareAvailable ? softwareTotal.toLocaleString("fr-FR") : "Indisponible"}
+            detail={softwareAvailable ? "Inventoriés" : "Inventaire non fourni"}
+          />
+          <MetricCard
+            label="Incidents actifs"
+            value={activeIncidents === null ? "Indisponible" : activeIncidents.toLocaleString("fr-FR")}
+            detail="Selon l’analyse NODEX"
+            accent={activeIncidents ? "red" : "green"}
+          />
+        </section>
+
+        <section className="incidents-panel" aria-labelledby="log-alerts-heading">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">Journaux · dernière heure</p>
+              <h2 id="log-alerts-heading">Alertes</h2>
+            </div>
+            {data?.alerts ? (
+              <span className="count-pill">
+                {logAlerts.length} alerte{logAlerts.length === 1 ? "" : "s"}
+              </span>
+            ) : null}
+          </div>
+          {!data ? (
+            <p className="empty-state">
+              Les alertes apparaîtront après une réponse valide de l’API.
+            </p>
+          ) : data.alerts_error ? (
+            <p className="notice notice--error" role="alert">
+              {data.alerts_error}
+            </p>
+          ) : !data.alerts ? (
+            <p className="empty-state">
+              Cette version de l’API ne fournit pas encore les alertes de journald.
+            </p>
+          ) : logAlerts.length === 0 ? (
+            <p className="empty-state">
+              Aucune alerte détectée dans le journal de la dernière heure.
+            </p>
+          ) : (
+            <ul className="log-alert-list">
+              {logAlerts.map((alert) => (
+                <li
+                  className={`log-alert log-alert--${alert.severity}`}
+                  key={alert.id}
+                >
+                  <div className="log-alert__heading">
+                    <span
+                      className={`severity-badge severity-badge--${alert.severity}`}
+                    >
+                      {severityLabel(alert.severity)}
+                    </span>
+                    <time className="log-alert__date" dateTime={alert.date}>
+                      {formatTimestamp(alert.date)}
+                    </time>
+                    <span className="log-alert__count">
+                      {alert.count} événement{alert.count === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  <h3>{alert.title}</h3>
+                  <p>
+                    <strong>Preuve masquée :</strong> {alert.evidence}
+                  </p>
+                  <p>
+                    <strong>Recommandation :</strong> {alert.recommendation}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="incidents-panel" aria-labelledby="incidents-heading">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">Analyse</p>
+              <h2 id="incidents-heading">Incidents</h2>
+            </div>
+            {incidents ? (
+              <span className="count-pill">{incidents.length} au total</span>
+            ) : null}
+          </div>
+          {!incidents ? (
+            <p className="empty-state">
+              Les incidents seront affichés après une réponse valide de l’API.
+            </p>
+          ) : incidents.length === 0 ? (
+            <p className="empty-state">Aucun incident rapporté par l’API.</p>
+          ) : (
+            <ul className="incident-list">
+              {incidents.slice(0, 6).map((incident, index) => (
+                <li
+                  className="incident-row"
+                  key={incident.id ?? `${incident.type ?? "incident"}-${index}`}
+                >
+                  <span
+                    className={`incident-indicator incident-indicator--${incident.severity === "critical" ? "critical" : "normal"}`}
+                    aria-hidden="true"
+                  />
+                  <span className="incident-row__name">
+                    {incident.title ?? incident.type ?? "Intitulé non fourni"}
+                  </span>
+                  <span className="incident-row__status">
+                    {incident.status === "active" ? "Actif" : incident.status ?? "Statut non fourni"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section
+          className="discussion-panel"
+          aria-labelledby="discussion-heading"
+        >
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">Discussion</p>
+              <h2 id="discussion-heading">Agent bientôt disponible</h2>
+            </div>
+            <span className="coming-soon">À venir</span>
+          </div>
+          <textarea
+            aria-label="Discussion avec l’agent"
+            disabled
+            placeholder="La discussion avec l’agent sera disponible prochainement."
+            rows={2}
+          />
+          <button className="send-button" type="button" disabled>
+            Envoyer
+          </button>
+        </section>
+      </main>
+    </div>
+  );
+}

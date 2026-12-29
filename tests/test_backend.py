@@ -49,6 +49,7 @@ def reset_api_state(monkeypatch):
     app_state = main.app.state
     app_state.history = {"reports": [], "incidents": []}
     monkeypatch.setenv("NODEX_API_TOKEN", API_TOKEN)
+    monkeypatch.setattr(main, "collect_log_alerts", lambda: [])
 
 
 def test_status_endpoint_requires_a_valid_bearer_token(monkeypatch):
@@ -87,7 +88,36 @@ def test_status_endpoint_returns_real_report_and_incident_analysis(
     assert result["simulation"] is False
     assert result["report"] == current_report
     assert result["analysis"]["incidents"] == []
+    assert result["alerts"] == []
+    assert result["alerts_error"] is None
     assert result["timestamp"] == current_report["timestamp"]
+
+
+def test_status_endpoint_surfaces_journal_unavailability(monkeypatch):
+    """Un échec de lecture journalctl est signalé, pas caché."""
+    def fail_to_read_journal():
+        raise main.JournalUnavailable()
+
+    monkeypatch.setattr(
+        main,
+        "collect_data_report",
+        lambda: _report("2026-12-28T12:00:00Z"),
+    )
+    monkeypatch.setattr(
+        main,
+        "collect_log_alerts",
+        fail_to_read_journal,
+    )
+
+    with TestClient(main.app) as client:
+        response = client.get(
+            "/api/v1/status",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["alerts"] == []
+    assert "journalctl indisponible" in response.json()["alerts_error"]
 
 
 def test_status_endpoint_keeps_recent_measurements_for_cpu_incidents(

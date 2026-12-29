@@ -5,8 +5,10 @@ from types import SimpleNamespace
 
 import psutil
 
+from nodex_engine.analysis import analyze_report
 from nodex_engine.collector import collect_system_data
 from nodex_engine.collector import disk, network, services, system_info
+from nodex_engine.processing.thresholds import evaluate_thresholds
 
 
 def _unavailable():
@@ -16,13 +18,19 @@ def _unavailable():
 
 def test_collect_cpu_info_returns_usage_and_core_count(monkeypatch):
     """Le bloc CPU contient son utilisation et le nombre de cœurs."""
-    monkeypatch.setattr(psutil, "cpu_percent", lambda interval: 12.5)
+    intervals = []
+    monkeypatch.setattr(
+        psutil,
+        "cpu_percent",
+        lambda interval: intervals.append(interval) or 12.5,
+    )
     monkeypatch.setattr(psutil, "cpu_count", lambda logical: 4)
 
     cpu = system_info.collect_cpu_info()
 
     assert cpu["usage_percent"] == 12.5
     assert cpu["logical_cores"] == 4
+    assert intervals == [0.5]
     assert "load_average" in cpu
 
 
@@ -60,6 +68,75 @@ def test_collect_disk_info_reports_partition_usage(monkeypatch):
     assert result["partitions"][0]["mountpoint"] == "/"
     assert result["partitions"][0]["usage_percent"] == 25.0
     assert result["errors"] == []
+
+
+def test_squashfs_partitions_do_not_create_disk_metrics_or_incidents(monkeypatch):
+    """Les volumes snap squashfs ne participent pas aux métriques disque."""
+    partitions = [
+        SimpleNamespace(
+            device=f"/dev/loop{index}",
+            mountpoint=f"/snap/app/{index}",
+            fstype="squashfs",
+        )
+        for index in range(4)
+    ]
+    partitions.extend(
+        [
+            SimpleNamespace(
+                device="/dev/sda1",
+                mountpoint="/",
+                fstype="ext4",
+            ),
+            SimpleNamespace(
+                device="/dev/sda2",
+                mountpoint="/boot",
+                fstype="ext4",
+            ),
+        ]
+    )
+    usages = {
+        "/": SimpleNamespace(
+            total=1000,
+            used=380,
+            free=620,
+            percent=38.0,
+        ),
+        "/boot": SimpleNamespace(
+            total=1000,
+            used=110,
+            free=890,
+            percent=11.0,
+        ),
+    }
+    usage_mountpoints = []
+    monkeypatch.setattr(
+        psutil,
+        "disk_partitions",
+        lambda all: partitions,
+    )
+    monkeypatch.setattr(
+        psutil,
+        "disk_usage",
+        lambda mountpoint: usage_mountpoints.append(mountpoint)
+        or usages[mountpoint],
+    )
+
+    disk_data = disk.collect_disk_info()
+    timestamp = "2026-12-29T11:00:00+00:00"
+    metrics = {"disk": disk_data}
+    events = evaluate_thresholds(metrics, timestamp=timestamp)
+    analysis = analyze_report(
+        {"timestamp": timestamp, "metrics": metrics, "events": events}
+    )
+
+    assert [item["mountpoint"] for item in disk_data["partitions"]] == [
+        "/",
+        "/boot",
+    ]
+    assert usage_mountpoints == ["/", "/boot"]
+    assert not any(event["type"] == "disk_almost_full" for event in events)
+    assert analysis["incidents"] == []
+    assert disk_data["errors"] == []
 
 
 def test_collect_network_info_includes_ips_and_counters(monkeypatch):

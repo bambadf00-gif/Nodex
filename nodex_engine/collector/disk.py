@@ -17,6 +17,9 @@ def collect_disk_info():
     errors = []
 
     for partition in psutil.disk_partitions(all=False):
+        if partition.fstype.casefold() == "squashfs":
+            continue
+
         try:
             usage = psutil.disk_usage(partition.mountpoint)
         except (OSError, psutil.Error) as error:

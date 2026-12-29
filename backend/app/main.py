@@ -8,6 +8,7 @@ from typing import Optional
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from backend.app.log_alerts import JournalUnavailable, collect_log_alerts
 from nodex_engine.analysis import analyze_report
 from nodex_engine.processing import collect_data_report
 
@@ -76,9 +77,21 @@ def get_server_status():
             "incidents": analysis["incidents"],
         }
 
+    try:
+        log_alerts = collect_log_alerts()
+        log_alerts_error = None
+    except JournalUnavailable:
+        log_alerts = []
+        log_alerts_error = (
+            "Lecture de journalctl indisponible (outil absent, "
+            "délai dépassé ou accès refusé)."
+        )
+
     return {
         "timestamp": report["timestamp"],
         "simulation": False,
         "report": report,
         "analysis": analysis,
+        "alerts": log_alerts,
+        "alerts_error": log_alerts_error,
     }
