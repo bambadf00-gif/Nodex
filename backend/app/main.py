@@ -1,12 +1,15 @@
 """API de lecture seule pour consulter l'état du serveur NODEX."""
 
+from datetime import datetime, timezone
 import os
 import secrets
+import subprocess
 from threading import Lock
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.app.log_alerts import JournalUnavailable, collect_log_alerts
 from nodex_engine.analysis import analyze_report
@@ -16,9 +19,33 @@ from nodex_engine.processing import collect_data_report
 app = FastAPI(title="NODEX Backend", version="0.1.0")
 app.state.history_lock = Lock()
 app.state.history = {"reports": [], "incidents": []}
+app.state.action_lock = Lock()
+app.state.pending_action = None
+app.state.action_in_progress = False
+app.state.suppressed_nginx_state = None
+app.state.action_history = []
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 _REPORT_HISTORY_LIMIT = 2
+_ACTION_HISTORY_LIMIT = 100
+_NGINX_RESTART_ARGV = (
+    "sudo",
+    "-n",
+    "/usr/bin/systemctl",
+    "restart",
+    "nginx.service",
+)
+_NGINX_STATUS_ARGV = ("/usr/bin/systemctl", "is-active", "nginx.service")
+_NGINX_RESTART_COMMAND = "sudo -n /usr/bin/systemctl restart nginx.service"
+
+
+class ActionDecision(BaseModel):
+    """The only accepted input for a pending action decision."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: str = Field(min_length=20, max_length=128)
+    decision: Literal["approve", "reject"]
 
 
 def _require_api_token(
@@ -48,11 +75,118 @@ def _require_api_token(
 def _monitored_services():
     """Lit la liste facultative des services surveillés depuis l'environnement."""
     configured_services = os.environ.get("NODEX_MONITORED_SERVICES", "")
-    return [
+    services = [
         service.strip()
         for service in configured_services.split(",")
         if service.strip()
     ]
+    if "nginx.service" not in services:
+        services.append("nginx.service")
+    return services
+
+
+def _nginx_service_state(report):
+    """Return nginx's reported systemd state, if collection is available."""
+    metrics = report.get("metrics")
+    services = metrics.get("services") if isinstance(metrics, dict) else None
+    if not isinstance(services, dict) or services.get("available") is not True:
+        return None
+
+    items = services.get("items")
+    if not isinstance(items, list):
+        return None
+    for service in items:
+        if (
+            isinstance(service, dict)
+            and service.get("name") == "nginx.service"
+        ):
+            state = service.get("active_state")
+            return state if state in ("active", "inactive", "failed") else None
+    return None
+
+
+def _proposal_for_nginx_state(service_state):
+    """Return or create one pending proposal for an observed nginx failure."""
+    with app.state.action_lock:
+        if service_state == "active":
+            app.state.pending_action = None
+            app.state.suppressed_nginx_state = None
+            return None
+
+        if service_state not in ("inactive", "failed"):
+            app.state.pending_action = None
+            return None
+
+        if app.state.action_in_progress:
+            return None
+        if app.state.suppressed_nginx_state == service_state:
+            return None
+
+        pending = app.state.pending_action
+        if pending and pending["service_state"] == service_state:
+            return dict(pending)
+
+        pending = {
+            "proposal_id": secrets.token_urlsafe(24),
+            "service_state": service_state,
+            "date": datetime.now(timezone.utc).isoformat(),
+        }
+        app.state.pending_action = pending
+        return dict(pending)
+
+
+def _add_action_history(date, decision, result, status):
+    """Append a bounded in-memory record of an action decision."""
+    with app.state.action_lock:
+        app.state.action_history.append(
+            {
+                "date": date,
+                "decision": decision,
+                "result": result,
+                "status": status,
+            }
+        )
+        del app.state.action_history[:-_ACTION_HISTORY_LIMIT]
+        return list(app.state.action_history)
+
+
+def _execute_nginx_restart():
+    """Run the fixed restart command and verify nginx without a shell."""
+    restart_returncode = None
+    try:
+        restart = subprocess.run(
+            _NGINX_RESTART_ARGV,
+            capture_output=True,
+            check=False,
+            shell=False,
+            text=True,
+            timeout=30,
+        )
+        restart_returncode = restart.returncode
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    nginx_active = False
+    try:
+        status = subprocess.run(
+            _NGINX_STATUS_ARGV,
+            capture_output=True,
+            check=False,
+            shell=False,
+            text=True,
+            timeout=10,
+        )
+        nginx_active = (
+            status.returncode == 0 and status.stdout.strip() == "active"
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    if restart_returncode == 0 and nginx_active:
+        return "success", "nginx est actif après le redémarrage."
+    if nginx_active:
+        return "failed", "nginx est actif, mais le redémarrage n'a pas abouti."
+    return "failed", "nginx n'est pas actif après la tentative de redémarrage."
 
 
 @app.get(
@@ -87,6 +221,33 @@ def get_server_status():
             "délai dépassé ou accès refusé)."
         )
 
+    proposal = _proposal_for_nginx_state(_nginx_service_state(report))
+    if proposal:
+        log_alerts.append(
+            {
+                "id": "nginx-action-" + proposal["proposal_id"],
+                "title": "Service nginx indisponible",
+                "severity": "high",
+                "priority": "P2",
+                "date": proposal["date"],
+                "count": 1,
+                "evidence": (
+                    "nginx.service est en état "
+                    f"{proposal['service_state']}."
+                ),
+                "recommendation": (
+                    "Redémarrer nginx uniquement après validation explicite."
+                ),
+                "action": {
+                    "proposal_id": proposal["proposal_id"],
+                    "command": _NGINX_RESTART_COMMAND,
+                },
+            }
+        )
+
+    with app.state.action_lock:
+        action_history = list(app.state.action_history)
+
     return {
         "timestamp": report["timestamp"],
         "simulation": False,
@@ -94,4 +255,72 @@ def get_server_status():
         "analysis": analysis,
         "alerts": log_alerts,
         "alerts_error": log_alerts_error,
+        "action_history": action_history,
+    }
+
+
+@app.post(
+    "/api/v1/actions/decide",
+    dependencies=[Depends(_require_api_token)],
+)
+def decide_action(request: ActionDecision):
+    """Consume one pending proposal and optionally execute fixed nginx argv."""
+    with app.state.action_lock:
+        pending = app.state.pending_action
+        if (
+            pending is None
+            or not secrets.compare_digest(
+                request.proposal_id,
+                pending["proposal_id"],
+            )
+            or app.state.action_in_progress
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="La proposition n'est plus en attente ou a déjà été utilisée.",
+            )
+
+        app.state.pending_action = None
+        if request.decision == "approve":
+            app.state.action_in_progress = True
+        else:
+            app.state.suppressed_nginx_state = pending["service_state"]
+
+    date = datetime.now(timezone.utc).isoformat()
+    if request.decision == "reject":
+        result = "Action refusée; aucune commande n'a été exécutée."
+        action_history = _add_action_history(
+            date,
+            "refused",
+            result,
+            "refused",
+        )
+        return {
+            "proposal_id": request.proposal_id,
+            "decision": "refused",
+            "status": "refused",
+            "result": result,
+            "date": date,
+            "action_history": action_history,
+        }
+
+    try:
+        status, result = _execute_nginx_restart()
+        action_history = _add_action_history(
+            date,
+            "approved",
+            result,
+            status,
+        )
+    finally:
+        with app.state.action_lock:
+            app.state.action_in_progress = False
+
+    return {
+        "proposal_id": request.proposal_id,
+        "decision": "approved",
+        "status": status,
+        "result": result,
+        "date": date,
+        "action_history": action_history,
     }

@@ -2,10 +2,8 @@
 
 ## Rôle
 
-Cette API FastAPI expose un seul endpoint en lecture seule. Elle appelle le Data
-Engine, transmet son rapport à l'analyse d'incidents et retourne les deux
-résultats. Elle ne modifie pas le serveur et n'exécute aucune commande
-d'administration.
+Cette API FastAPI expose le statut du serveur et une route d'approbation unique
+pour redémarrer nginx. Les autres opérations restent en lecture seule.
 
 ## Endpoint
 
@@ -18,6 +16,7 @@ d'administration.
 - `analysis` : incidents de la phase 4.
 - `alerts` : alertes déterministes extraites des journaux systemd récents.
 - `alerts_error` : erreur explicite si les journaux ne sont pas accessibles.
+- `action_history` : les 100 dernières décisions d'action.
 
 La surveillance lit `journalctl` sans shell ni `sudo`, avec un maximum de 500
 entrées de la dernière heure. Elle détecte les échecs SSH répétés par source,
@@ -33,6 +32,25 @@ l'utilisateur exécutant l'API.
 L'endpoint exige un jeton Bearer dans `NODEX_API_TOKEN`. Configurez ce jeton
 dans l'environnement du processus; ne le placez pas dans le dépôt. Si le jeton
 n'est pas configuré, l'API refuse la requête.
+
+## Approbation du redémarrage nginx
+
+`nginx.service` est toujours inclus dans les services surveillés. Quand sa
+collecte indique `inactive` ou `failed`, `GET /api/v1/status` crée une alerte
+P2 avec une proposition à identifiant aléatoire. Le dashboard peut envoyer
+uniquement cet identifiant et la décision `approve` ou `reject` à
+`POST /api/v1/actions/decide`; la route exige le même jeton Bearer. Chaque
+proposition est consommée une seule fois. Un refus est historisé sans commande
+et supprime la reproposition tant que l'état nginx reste identique.
+
+Une approbation exécute uniquement
+`sudo -n /usr/bin/systemctl restart nginx.service`, sans shell, puis vérifie
+`/usr/bin/systemctl is-active nginx.service`. L'utilisateur de l'API doit
+disposer d'une autorisation sudo strictement limitée à cette commande; ne lui
+accordez pas de droits sudo généraux. La date, la décision et le résultat sont
+conservés en mémoire (100 dernières décisions) et retournés dans
+`action_history`; cet historique ainsi que les propositions en attente sont
+perdus au redémarrage de l'API.
 
 ## Connexion de l'outil MCP
 
@@ -56,7 +74,7 @@ de la réponse et ne retourne pas la liste complète des processus ou paquets.
 Il refuse une réponse qui n'indique pas explicitement `simulation: false`.
 
 La liste optionnelle `NODEX_MONITORED_SERVICES` accepte des noms séparés par des
-virgules, par exemple `ssh,nginx.service`.
+virgules, par exemple `ssh`. `nginx.service` est ajouté automatiquement.
 
 ## Installation et lancement
 

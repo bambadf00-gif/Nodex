@@ -22,10 +22,22 @@ type LogAlert = {
   id: string;
   title: string;
   severity: "critical" | "high" | "medium";
+  priority?: "P2";
   date: string;
   count: number;
   evidence: string;
   recommendation: string;
+  action?: {
+    proposal_id: string;
+    command: string;
+  };
+};
+
+type ActionHistoryEntry = {
+  date: string;
+  decision: string;
+  result: string;
+  status: string;
 };
 
 type StatusPayload = {
@@ -50,6 +62,7 @@ type StatusPayload = {
   };
   alerts?: LogAlert[];
   alerts_error?: string | null;
+  action_history?: ActionHistoryEntry[];
 };
 
 type MetricCardProps = {
@@ -74,7 +87,22 @@ function isLogAlert(value: unknown): value is LogAlert {
     typeof value.date === "string" &&
     typeof value.count === "number" &&
     typeof value.evidence === "string" &&
-    typeof value.recommendation === "string"
+    typeof value.recommendation === "string" &&
+    (value.priority === undefined || value.priority === "P2") &&
+    (value.action === undefined ||
+      (isRecord(value.action) &&
+        typeof value.action.proposal_id === "string" &&
+        typeof value.action.command === "string"))
+  );
+}
+
+function isActionHistoryEntry(value: unknown): value is ActionHistoryEntry {
+  return (
+    isRecord(value) &&
+    typeof value.date === "string" &&
+    typeof value.decision === "string" &&
+    typeof value.result === "string" &&
+    typeof value.status === "string"
   );
 }
 
@@ -88,7 +116,10 @@ function isStatusPayload(value: unknown): value is StatusPayload {
       (Array.isArray(value.alerts) && value.alerts.every(isLogAlert))) &&
     (value.alerts_error === undefined ||
       value.alerts_error === null ||
-      typeof value.alerts_error === "string")
+      typeof value.alerts_error === "string") &&
+    (value.action_history === undefined ||
+      (Array.isArray(value.action_history) &&
+        value.action_history.every(isActionHistoryEntry)))
   );
 }
 
@@ -136,6 +167,12 @@ function severityLabel(severity: LogAlert["severity"]): string {
   return "Moyenne";
 }
 
+function actionDecisionLabel(decision: string): string {
+  if (decision === "approved") return "Validée";
+  if (decision === "refused") return "Refusée";
+  return decision;
+}
+
 function errorText(status: number, detail: unknown): string {
   if (status === 401) return "Jeton invalide ou absent. Vérifie le jeton saisi.";
   if (status === 503) return "L’authentification de l’API n’est pas configurée.";
@@ -151,6 +188,11 @@ export function Overview() {
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(false);
   const [paused, setPaused] = useState(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [actionBusyProposalId, setActionBusyProposalId] = useState<
+    string | null
+  >(null);
+  const [actionError, setActionError] = useState("");
+  const [actionNotice, setActionNotice] = useState("");
   const requestInFlight = useRef(false);
   const requestVersion = useRef(0);
 
@@ -222,6 +264,74 @@ export function Overview() {
     }
 
     await refreshStatus(bearerToken);
+  }
+
+  async function decideAction(
+    alert: LogAlert,
+    decision: "approve" | "reject",
+  ) {
+    const proposalId = alert.action?.proposal_id;
+    if (!proposalId || !token.trim() || requestInFlight.current) return;
+
+    requestInFlight.current = true;
+    setLoading(true);
+    setActionBusyProposalId(proposalId);
+    setActionError("");
+    setActionNotice("");
+
+    try {
+      const response = await fetch("/api/v1/actions/decide", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token.trim()}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ proposal_id: proposalId, decision }),
+      });
+      const body: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(
+          errorText(
+            response.status,
+            isRecord(body) ? body.detail : undefined,
+          ),
+        );
+      }
+      if (
+        !isRecord(body) ||
+        typeof body.result !== "string" ||
+        !Array.isArray(body.action_history)
+      ) {
+        throw new Error("La réponse de l’API ne contient pas le résultat attendu.");
+      }
+      const actionHistory = body.action_history.filter(isActionHistoryEntry);
+      if (actionHistory.length !== body.action_history.length) {
+        throw new Error("La réponse de l’API ne contient pas le résultat attendu.");
+      }
+
+      setActionNotice(body.result);
+      setData((current) =>
+        current
+          ? {
+              ...current,
+              alerts: current.alerts?.filter(
+                (item) => item.action?.proposal_id !== proposalId,
+              ),
+              action_history: actionHistory,
+            }
+          : current,
+      );
+    } catch (decisionError) {
+      setActionError(
+        decisionError instanceof Error
+          ? decisionError.message
+          : "Impossible d’enregistrer la décision.",
+      );
+    } finally {
+      requestInFlight.current = false;
+      setLoading(false);
+      setActionBusyProposalId(null);
+    }
   }
 
   const metrics = data?.report.metrics;
@@ -383,22 +493,25 @@ export function Overview() {
               </span>
             ) : null}
           </div>
+          {data?.alerts_error ? (
+            <p className="notice notice--error" role="alert">
+              {data.alerts_error}
+            </p>
+          ) : null}
           {!data ? (
             <p className="empty-state">
               Les alertes apparaîtront après une réponse valide de l’API.
-            </p>
-          ) : data.alerts_error ? (
-            <p className="notice notice--error" role="alert">
-              {data.alerts_error}
             </p>
           ) : !data.alerts ? (
             <p className="empty-state">
               Cette version de l’API ne fournit pas encore les alertes de journald.
             </p>
           ) : logAlerts.length === 0 ? (
-            <p className="empty-state">
-              Aucune alerte détectée dans le journal de la dernière heure.
-            </p>
+            data.alerts_error ? null : (
+              <p className="empty-state">
+                Aucune alerte détectée dans le journal de la dernière heure.
+              </p>
+            )
           ) : (
             <ul className="log-alert-list">
               {logAlerts.map((alert) => (
@@ -410,7 +523,9 @@ export function Overview() {
                     <span
                       className={`severity-badge severity-badge--${alert.severity}`}
                     >
-                      {severityLabel(alert.severity)}
+                      {alert.priority
+                        ? `${alert.priority} · ${severityLabel(alert.severity)}`
+                        : severityLabel(alert.severity)}
                     </span>
                     <time className="log-alert__date" dateTime={alert.date}>
                       {formatTimestamp(alert.date)}
@@ -426,10 +541,62 @@ export function Overview() {
                   <p>
                     <strong>Recommandation :</strong> {alert.recommendation}
                   </p>
+                  {alert.action ? (
+                    <div className="action-proposal">
+                      <p className="action-proposal__command">
+                        <strong>Commande autorisée :</strong>{" "}
+                        <code>{alert.action.command}</code>
+                      </p>
+                      <div className="action-proposal__buttons">
+                        <button
+                          className="action-approve"
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void decideAction(alert, "approve")}
+                        >
+                          {actionBusyProposalId === alert.action.proposal_id
+                            ? "Traitement…"
+                            : "Valider"}
+                        </button>
+                        <button
+                          className="action-reject"
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void decideAction(alert, "reject")}
+                        >
+                          Refuser
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                 </li>
               ))}
             </ul>
           )}
+          {actionError ? (
+            <p className="notice notice--error" role="alert">
+              {actionError}
+            </p>
+          ) : null}
+          {actionNotice ? (
+            <p className="updated-at" role="status">
+              {actionNotice}
+            </p>
+          ) : null}
+          {data?.action_history && data.action_history.length > 0 ? (
+            <div className="action-history">
+              <h3>Historique des actions</h3>
+              <ul>
+                {data.action_history.map((entry, index) => (
+                  <li key={`${entry.date}-${index}`}>
+                    <span>{formatTimestamp(entry.date)}</span>
+                    <strong>{actionDecisionLabel(entry.decision)}</strong>
+                    <span>{entry.result}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </section>
 
         <section className="incidents-panel" aria-labelledby="incidents-heading">
