@@ -12,6 +12,7 @@ SSH_FAILURE_WINDOW = timedelta(minutes=10)
 SSH_FAILURE_THRESHOLD = 5
 MAX_JOURNAL_LINES = 500
 JOURNAL_TIMEOUT_SECONDS = 10
+MAX_OTHER_ERROR_GROUPS = 10
 
 _SSH_FAILED = re.compile(
     r"\bFailed\s+(?:password|publickey|keyboard-interactive(?:/pam)?)"
@@ -41,6 +42,11 @@ _SERVICE_FAILURE = re.compile(
 )
 _SERVICE_NAME = re.compile(r"\b([A-Za-z0-9_.@:-]+\.service)\b")
 _REMOTE_HOST = re.compile(r"\brhost=(?P<source>\S+)", re.IGNORECASE)
+_NGINX_LIFECYCLE = re.compile(
+    r"\b(?P<action>Starting|Started|Stopping|Stopped|Restarting|Restarted)"
+    r"\s+nginx(?:\.service)?\b",
+    re.IGNORECASE,
+)
 
 
 class JournalUnavailable(RuntimeError):
@@ -99,6 +105,9 @@ def analyze_journal_entries(entries, now=None):
     unknown_users = defaultdict(list)
     sudo_failures = []
     failed_services = defaultdict(list)
+    nginx_lifecycle = defaultdict(list)
+    nginx_starts = []
+    other_errors = defaultdict(list)
 
     for entry in entries:
         if not isinstance(entry, dict):
@@ -119,6 +128,7 @@ def analyze_journal_entries(entries, now=None):
             or identifier == "systemd"
             or entry.get("_PID") == "1"
         )
+        handled = is_ssh
 
         if is_ssh:
             failure = _SSH_FAILED.search(message)
@@ -149,15 +159,37 @@ def analyze_journal_entries(entries, now=None):
 
         if is_sudo and _SUDO_FAILURE.search(message):
             sudo_failures.append(timestamp)
+            handled = True
 
         if is_systemd and _SERVICE_FAILURE.search(message):
             service = _SERVICE_NAME.search(message)
             if service:
                 failed_services[service.group(1)].append(timestamp)
+                handled = True
             else:
                 unit = entry.get("_SYSTEMD_UNIT")
                 if isinstance(unit, str) and unit.endswith(".service"):
                     failed_services[unit].append(timestamp)
+                    handled = True
+
+        if is_systemd:
+            nginx_action = _NGINX_LIFECYCLE.search(message)
+            if nginx_action:
+                action = nginx_action.group("action").casefold()
+                nginx_lifecycle[action].append(timestamp)
+                if action in ("started", "restarted"):
+                    nginx_starts.append(timestamp)
+                handled = True
+
+        priority = _journal_priority(entry.get("PRIORITY"))
+        if priority is not None and priority <= 3 and not handled:
+            source = (
+                entry.get("_SYSTEMD_UNIT")
+                or entry.get("SYSLOG_IDENTIFIER")
+                or entry.get("_COMM")
+                or "system"
+            )
+            other_errors[str(source)].append(timestamp)
 
     alerts = []
     for index, (source, failures) in enumerate(sorted(ssh_failures.items())):
@@ -172,7 +204,9 @@ def analyze_journal_entries(entries, now=None):
                     qualifying_window[-1],
                     len(qualifying_window),
                     "Échecs SSH depuis [source masquée] dans une fenêtre de 10 minutes.",
-                    "Vérifier l’origine des tentatives et limiter l’accès SSH si nécessaire.",
+                    "Vérifier la politique d’authentification SSH et sécuriser les comptes.",
+                    "ssh_bruteforce",
+                    "ssh_diagnostics",
                 )
             )
 
@@ -192,6 +226,8 @@ def analyze_journal_entries(entries, now=None):
                     len(successful_after_failures),
                     "Connexion réussie après plusieurs échecs depuis [source masquée].",
                     "Vérifier immédiatement la session et révoquer tout accès compromis.",
+                    "ssh_success_after_failures",
+                    "ssh_diagnostics",
                 )
             )
 
@@ -205,6 +241,8 @@ def analyze_journal_entries(entries, now=None):
                 len(timestamps),
                 "Tentative SSH avec [compte masqué] depuis [source masquée].",
                 "Vérifier les comptes autorisés et l’exposition du service SSH.",
+                "ssh_unknown_user",
+                "ssh_diagnostics",
             )
         )
 
@@ -218,30 +256,100 @@ def analyze_journal_entries(entries, now=None):
                 len(sudo_failures),
                 "Échec d’authentification sudo; identité [masquée].",
                 "Vérifier l’activité et les droits sudo du compte concerné.",
+                "sudo_failure",
+                "sudo_diagnostics",
             )
         )
 
     for index, (service, timestamps) in enumerate(sorted(failed_services.items())):
+        is_nginx = service.casefold() == "nginx.service"
         alerts.append(
             _alert(
                 f"service-failure-{index}",
-                "Service en échec",
+                "Échec du service nginx" if is_nginx else "Service en échec",
                 "high",
                 max(timestamps),
                 len(timestamps),
                 "Échec du service [nom masqué] signalé par systemd.",
                 "Inspecter l’état et les journaux du service avant son rétablissement.",
+                "nginx_failure" if is_nginx else "service_failure",
+                "nginx_restart" if is_nginx else "error_diagnostics",
             )
         )
 
-    severity_order = {"critical": 0, "high": 1, "medium": 2}
+    start_window = _largest_recent_window(
+        sorted(nginx_starts),
+        threshold=3,
+    )
+    if start_window:
+        alerts.append(
+            _alert(
+                "nginx-start-burst",
+                "Démarrages répétés de nginx",
+                "high",
+                start_window[-1],
+                len(start_window),
+                "Au moins trois démarrages de nginx en dix minutes.",
+                "Examiner les redémarrages et l’état du service nginx.",
+                "nginx_start_burst",
+                "error_diagnostics",
+            )
+        )
+
+    lifecycle_labels = {
+        "starting": "Démarrage de nginx",
+        "started": "Démarrage de nginx",
+        "stopping": "Arrêt de nginx",
+        "stopped": "Arrêt de nginx",
+        "restarting": "Redémarrage de nginx",
+        "restarted": "Redémarrage de nginx",
+    }
+    for action, timestamps in sorted(nginx_lifecycle.items()):
+        alerts.append(
+            _alert(
+                f"nginx-lifecycle-{action}",
+                lifecycle_labels[action],
+                "low",
+                max(timestamps),
+                len(timestamps),
+                "Événement nginx signalé par systemd; détails masqués.",
+                "Vérifier que le changement de service était attendu.",
+                "nginx_lifecycle",
+                (
+                    "nginx_restart"
+                    if action in ("stopping", "stopped")
+                    else "error_diagnostics"
+                ),
+            )
+        )
+
+    for index, (_, timestamps) in enumerate(
+        sorted(
+            other_errors.items(),
+            key=lambda item: (-len(item[1]), item[0]),
+        )[:MAX_OTHER_ERROR_GROUPS]
+    ):
+        alerts.append(
+            _alert(
+                f"other-log-error-{index}",
+                "Autre erreur système",
+                "low",
+                max(timestamps),
+                len(timestamps),
+                "Erreurs de journal groupées; détails masqués.",
+                "Consulter les journaux du système et vérifier l’état du service.",
+                "other_log_error",
+                "error_diagnostics",
+            )
+        )
+
+    severity_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     alerts.sort(
         key=lambda alert: (
             severity_order[alert["severity"]],
-            alert["date"],
+            -datetime.fromisoformat(alert["date"]).timestamp(),
             alert["id"],
         ),
-        reverse=False,
     )
     return alerts
 
@@ -274,14 +382,14 @@ def _normalize_source(source):
     return source.strip().strip("[]").rstrip(".,;").casefold()
 
 
-def _largest_recent_window(timestamps):
-    """Return the largest 10-minute failure window, if the threshold is met."""
+def _largest_recent_window(timestamps, threshold=SSH_FAILURE_THRESHOLD):
+    """Return the largest threshold-sized window from the last ten minutes."""
     start = 0
     largest = []
     for end, timestamp in enumerate(timestamps):
         while timestamp - timestamps[start] > SSH_FAILURE_WINDOW:
             start += 1
-        if end - start + 1 >= SSH_FAILURE_THRESHOLD:
+        if end - start + 1 >= threshold:
             window = timestamps[start : end + 1]
             if len(window) >= len(largest):
                 largest = window
@@ -296,13 +404,42 @@ def _failure_count_before(failures, timestamp):
     )
 
 
-def _alert(alert_id, title, severity, timestamp, count, evidence, recommendation):
+def _journal_priority(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        priority = int(value)
+    except (TypeError, ValueError):
+        return None
+    return priority if 0 <= priority <= 7 else None
+
+
+def _alert(
+    alert_id,
+    title,
+    severity,
+    timestamp,
+    count,
+    evidence,
+    recommendation,
+    kind,
+    action_type,
+):
+    priority = {
+        "critical": "P1",
+        "high": "P2",
+        "medium": "P3",
+        "low": "P4",
+    }[severity]
     return {
         "id": alert_id,
         "title": title,
         "severity": severity,
+        "priority": priority,
         "date": timestamp.isoformat(),
         "count": count,
         "evidence": evidence,
         "recommendation": recommendation,
+        "kind": kind,
+        "action_type": action_type,
     }

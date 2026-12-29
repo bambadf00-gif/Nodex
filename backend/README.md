@@ -2,8 +2,9 @@
 
 ## Rôle
 
-Cette API FastAPI expose le statut du serveur et une route d'approbation unique
-pour redémarrer nginx. Les autres opérations restent en lecture seule.
+Cette API FastAPI expose le statut du serveur, des actions sur approbation
+explicite et une route de discussion optionnelle avec un LLM compatible OpenAI.
+Les actions restent limitées aux commandes fixes définies par le backend.
 
 ## Endpoint
 
@@ -33,24 +34,60 @@ L'endpoint exige un jeton Bearer dans `NODEX_API_TOKEN`. Configurez ce jeton
 dans l'environnement du processus; ne le placez pas dans le dépôt. Si le jeton
 n'est pas configuré, l'API refuse la requête.
 
-## Approbation du redémarrage nginx
+## Alertes et actions approuvables
 
-`nginx.service` est toujours inclus dans les services surveillés. Quand sa
-collecte indique `inactive` ou `failed`, `GET /api/v1/status` crée une alerte
-P2 avec une proposition à identifiant aléatoire. Le dashboard peut envoyer
-uniquement cet identifiant et la décision `approve` ou `reject` à
-`POST /api/v1/actions/decide`; la route exige le même jeton Bearer. Chaque
-proposition est consommée une seule fois. Un refus est historisé sans commande
-et supprime la reproposition tant que l'état nginx reste identique.
+Les alertes sont classées critique=P1, élevée=P2, moyenne=P3 et faible=P4.
+Les erreurs P4 sont groupées par service, leurs preuves sont masquées et dix
+groupes au maximum sont retournés. Les événements nginx de démarrage, d'arrêt
+et de redémarrage sont P4; trois démarrages en dix minutes, un échec système
+ou un état `inactive`/`failed` produisent une alerte P2.
 
-Une approbation exécute uniquement
-`sudo -n /usr/bin/systemctl restart nginx.service`, sans shell, puis vérifie
-`/usr/bin/systemctl is-active nginx.service`. L'utilisateur de l'API doit
-disposer d'une autorisation sudo strictement limitée à cette commande; ne lui
-accordez pas de droits sudo généraux. La date, la décision et le résultat sont
-conservés en mémoire (100 dernières décisions) et retournés dans
-`action_history`; cet historique ainsi que les propositions en attente sont
-perdus au redémarrage de l'API.
+Chaque proposition expose une commande choisie par une liste fermée dans le
+backend : nginx utilise `sudo -n /usr/bin/systemctl restart nginx.service`,
+SSH utilise `last -n 10`, sudo utilise
+`journalctl -t sudo -n 20 --no-pager`, et les autres alertes utilisent
+`journalctl -p err -n 20 --no-pager`. Aucun argument n'est fourni par le
+dashboard ou l'agent; aucune commande n'est lancée dans un shell. Le backend
+capture puis masque toute sortie de diagnostic.
+
+Le dashboard envoie uniquement un identifiant de proposition et `approve` ou
+`reject` à `POST /api/v1/actions/decide`, avec le jeton Bearer. Chaque
+proposition est consommée une seule fois. Les décisions et résultats masqués
+sont conservés en mémoire (100 entrées). Une approbation nginx vérifie ensuite
+que nginx est actif. L'utilisateur de l'API doit disposer d'une autorisation
+sudo strictement limitée à la commande de redémarrage; ne lui accordez pas de
+droits sudo généraux. L'historique et les propositions sont perdus au
+redémarrage de l'API.
+
+## Agent de discussion
+
+`POST /api/chat` exige le même jeton Bearer. Le backend appelle un endpoint
+compatible OpenAI configuré par `LLM_BASE_URL`, `LLM_MODEL` et `LLM_API_KEY`.
+Il n'envoie que des métriques résumées, des incidents filtrés et des alertes
+dont la preuve est déjà masquée; les journaux bruts ne sont jamais ajoutés au
+contexte. `alert_id`, s'il est fourni, limite les alertes du contexte. L'agent
+est invité à répondre en français, à présenter les causes comme des hypothèses
+et à ne rien exécuter. Sans les trois variables, l'API répond `Agent non
+configuré.`. Une erreur du fournisseur est retournée explicitement en HTTP 502.
+
+## Bot Telegram
+
+Configurez `NODEX_TELEGRAM_BOT_TOKEN` dans l'environnement du backend. Le bot
+utilise la récupération périodique Telegram (aucun port entrant ou webhook
+public nécessaire) et envoie uniquement les nouvelles alertes P1/P2. Les
+alertes affichent les mêmes boutons `Valider`/`Refuser` que le dashboard; une
+validation déclenche uniquement l'action fixe associée à cette alerte. Le
+texte libre envoyé au bot est transmis à l'agent avec le contexte NODEX masqué;
+l'agent ne lance jamais de commande. Envoyez `/alertes` pour recevoir toutes
+les priorités, dont P3/P4.
+
+Dans le dashboard, renseignez l'ID numérique du compte Telegram privé autorisé.
+Seuls les messages et validations venant de cet ID dans sa conversation privée
+avec le bot sont acceptés. L'ID saisi dans le dashboard reste en mémoire
+jusqu'au redémarrage; définissez aussi `NODEX_TELEGRAM_ADMIN_USER_ID` dans
+l'environnement pour le conserver après redémarrage. Le token du bot n'est
+jamais retourné au navigateur. L'utilisateur d'exécution doit pouvoir joindre
+`api.telegram.org` en HTTPS.
 
 ## Connexion de l'outil MCP
 
@@ -78,18 +115,31 @@ virgules, par exemple `ssh`. `nginx.service` est ajouté automatiquement.
 
 ## Installation et lancement
 
-Depuis la racine du dépôt, sur l'hôte Linux à surveiller :
+Depuis la racine du dépôt, sur l'hôte Linux à surveiller, configurez le jeton
+et la clé dans l'environnement du processus. `read -s` évite de saisir la clé
+dans la ligne de commande ou dans un fichier suivi par Git :
 
 ```bash
 python3 -m pip install -r requirements.txt
-export NODEX_API_TOKEN="<jeton créé localement>"
+read -rsp "Jeton NODEX: " NODEX_API_TOKEN; echo
+export NODEX_API_TOKEN
+read -rsp "Clé API LLM: " LLM_API_KEY; echo
+export LLM_API_KEY
+read -rsp "Token du bot Telegram: " NODEX_TELEGRAM_BOT_TOKEN; echo
+export NODEX_TELEGRAM_BOT_TOKEN
+export LLM_BASE_URL="https://votre-fournisseur/v1"
+export LLM_MODEL="votre-modele"
 export NODEX_MONITORED_SERVICES="ssh,nginx.service"
-python3 -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+python3 -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Le bind par défaut conseillé est `127.0.0.1`. Pour joindre l'API depuis OpenClaw
-sur une autre machine, liez-la à l'adresse privée de la VM (pas à une adresse
-publique) et limitez l'accès au port avec le pare-feu de la VM.
+Limitez le port 8000 au réseau privé nécessaire avec le pare-feu de la VM.
+Lancez le dashboard depuis `frontend/` avec `npm run dev`; son proxy cible
+`http://192.168.85.129:8000`.
+Après le démarrage du bot, envoyez-lui `/start` en conversation privée, récupérez
+votre ID numérique Telegram puis enregistrez-le dans la section Telegram du
+dashboard. Pour le conserver après redémarrage, exportez aussi
+`NODEX_TELEGRAM_ADMIN_USER_ID` avant de lancer Uvicorn.
 
 ## Historique et limites
 

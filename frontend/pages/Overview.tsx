@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Assistant } from "../components/Assistant";
 import { PageHeader } from "../components/PageHeader";
 
 type UsageMetric = {
@@ -21,8 +22,8 @@ type Incident = {
 type LogAlert = {
   id: string;
   title: string;
-  severity: "critical" | "high" | "medium";
-  priority?: "P2";
+  severity: "critical" | "high" | "medium" | "low";
+  priority?: AlertPriority;
   date: string;
   count: number;
   evidence: string;
@@ -32,6 +33,8 @@ type LogAlert = {
     command: string;
   };
 };
+
+type AlertPriority = "P1" | "P2" | "P3" | "P4";
 
 type ActionHistoryEntry = {
   date: string;
@@ -65,6 +68,12 @@ type StatusPayload = {
   action_history?: ActionHistoryEntry[];
 };
 
+type TelegramConfig = {
+  bot_configured: boolean;
+  agent_configured: boolean;
+  admin_user_id: string;
+};
+
 type MetricCardProps = {
   label: string;
   value: string;
@@ -83,16 +92,30 @@ function isLogAlert(value: unknown): value is LogAlert {
     typeof value.title === "string" &&
     (value.severity === "critical" ||
       value.severity === "high" ||
-      value.severity === "medium") &&
+      value.severity === "medium" ||
+      value.severity === "low") &&
     typeof value.date === "string" &&
     typeof value.count === "number" &&
     typeof value.evidence === "string" &&
     typeof value.recommendation === "string" &&
-    (value.priority === undefined || value.priority === "P2") &&
+    (value.priority === undefined ||
+      value.priority === "P1" ||
+      value.priority === "P2" ||
+      value.priority === "P3" ||
+      value.priority === "P4") &&
     (value.action === undefined ||
       (isRecord(value.action) &&
         typeof value.action.proposal_id === "string" &&
         typeof value.action.command === "string"))
+  );
+}
+
+function isTelegramConfig(value: unknown): value is TelegramConfig {
+  return (
+    isRecord(value) &&
+    typeof value.bot_configured === "boolean" &&
+    typeof value.agent_configured === "boolean" &&
+    typeof value.admin_user_id === "string"
   );
 }
 
@@ -164,7 +187,16 @@ function MetricCard({ label, value, detail, accent = "green" }: MetricCardProps)
 function severityLabel(severity: LogAlert["severity"]): string {
   if (severity === "critical") return "Critique";
   if (severity === "high") return "Élevée";
-  return "Moyenne";
+  if (severity === "medium") return "Moyenne";
+  return "Faible";
+}
+
+function alertPriority(alert: LogAlert): AlertPriority {
+  if (alert.priority) return alert.priority;
+  if (alert.severity === "critical") return "P1";
+  if (alert.severity === "high") return "P2";
+  if (alert.severity === "medium") return "P3";
+  return "P4";
 }
 
 function actionDecisionLabel(decision: string): string {
@@ -193,8 +225,16 @@ export function Overview() {
   >(null);
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatAlertId, setChatAlertId] = useState<string | null>(null);
+  const [telegramAdminUserId, setTelegramAdminUserId] = useState("");
+  const [telegramBotConfigured, setTelegramBotConfigured] = useState(false);
+  const [telegramAgentConfigured, setTelegramAgentConfigured] = useState(false);
+  const [telegramSaving, setTelegramSaving] = useState(false);
+  const [telegramMessage, setTelegramMessage] = useState("");
   const requestInFlight = useRef(false);
   const requestVersion = useRef(0);
+  const telegramConfigToken = useRef("");
 
   const refreshStatus = useCallback(async (bearerToken: string) => {
     if (requestInFlight.current) return;
@@ -229,6 +269,27 @@ export function Overview() {
         setData(body);
         setLastUpdatedAt(new Date());
         setAutoRefreshEnabled(true);
+        if (telegramConfigToken.current !== bearerToken) {
+          telegramConfigToken.current = bearerToken;
+          try {
+            const configResponse = await fetch("/api/v1/telegram/config", {
+              headers: { Authorization: `Bearer ${bearerToken}` },
+            });
+            const configBody: unknown = await configResponse
+              .json()
+              .catch(() => null);
+            if (configResponse.ok && isTelegramConfig(configBody)) {
+              setTelegramAdminUserId(configBody.admin_user_id);
+              setTelegramBotConfigured(configBody.bot_configured);
+              setTelegramAgentConfigured(configBody.agent_configured);
+              setTelegramMessage("");
+            } else {
+              setTelegramMessage("Configuration Telegram indisponible.");
+            }
+          } catch {
+            setTelegramMessage("Configuration Telegram indisponible.");
+          }
+        }
       }
     } catch {
       if (version === requestVersion.current) {
@@ -334,6 +395,51 @@ export function Overview() {
     }
   }
 
+  async function saveTelegramConfiguration(
+    event: FormEvent<HTMLFormElement>,
+  ) {
+    event.preventDefault();
+    const bearerToken = token.trim();
+    if (!bearerToken || !/^[1-9][0-9]{0,19}$/.test(telegramAdminUserId)) {
+      setTelegramMessage("Saisis un ID Telegram numérique valide.");
+      return;
+    }
+
+    setTelegramSaving(true);
+    setTelegramMessage("");
+    try {
+      const response = await fetch("/api/v1/telegram/config", {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${bearerToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ admin_user_id: telegramAdminUserId }),
+      });
+      const body: unknown = await response.json().catch(() => null);
+      if (!response.ok || !isTelegramConfig(body)) {
+        throw new Error(
+          errorText(
+            response.status,
+            isRecord(body) ? body.detail : undefined,
+          ),
+        );
+      }
+      setTelegramAdminUserId(body.admin_user_id);
+      setTelegramBotConfigured(body.bot_configured);
+      setTelegramAgentConfigured(body.agent_configured);
+      setTelegramMessage("ID Telegram enregistré sur le backend.");
+    } catch (saveError) {
+      setTelegramMessage(
+        saveError instanceof Error
+          ? saveError.message
+          : "Impossible d’enregistrer l’ID Telegram.",
+      );
+    } finally {
+      setTelegramSaving(false);
+    }
+  }
+
   const metrics = data?.report.metrics;
   const cpu = asPercent(metrics?.cpu?.usage_percent);
   const memory = asPercent(metrics?.memory?.usage_percent);
@@ -359,12 +465,23 @@ export function Overview() {
         ? incidents.filter((incident) => incident.status === "active").length
         : null;
 
-  const alertSeverityOrder = { critical: 0, high: 1, medium: 2 };
+  const alertPriorityOrder: Record<AlertPriority, number> = {
+    P1: 0,
+    P2: 1,
+    P3: 2,
+    P4: 3,
+  };
   const logAlerts = [...(data?.alerts ?? [])].sort(
     (first, second) =>
-      alertSeverityOrder[first.severity] - alertSeverityOrder[second.severity] ||
+      alertPriorityOrder[alertPriority(first)] -
+        alertPriorityOrder[alertPriority(second)] ||
       Date.parse(second.date) - Date.parse(first.date),
   );
+  const chatAlert = logAlerts.find((alert) => alert.id === chatAlertId);
+  const alertCounts = (["P1", "P2", "P3", "P4"] as const).map((priority) => ({
+    priority,
+    count: logAlerts.filter((alert) => alertPriority(alert) === priority).length,
+  }));
   const systemSource = data?.report.sources?.system_collector?.status;
   const inventorySource = data?.report.sources?.software_inventory?.status;
   const isPartial = systemSource === "partial" || inventorySource === "partial";
@@ -383,12 +500,16 @@ export function Overview() {
             </p>
           </div>
           <div className="source-badge" role="status">
-            <span className={`source-badge__dot${data ? " is-online" : ""}`} />
-            {data
-              ? data.simulation
-                ? "Données simulées"
-                : "Données réelles"
-              : "En attente de l’API"}
+            <span
+              className={`source-badge__dot${data && !error ? " is-online" : ""}${error ? " is-error" : ""}`}
+            />
+            {error
+              ? data
+                ? "API indisponible · dernier état"
+                : "API hors ligne"
+              : data
+                ? `API connectée · données ${data.simulation ? "simulées" : "réelles"}`
+                : "En attente de l’API"}
           </div>
         </section>
 
@@ -406,6 +527,11 @@ export function Overview() {
                 setAutoRefreshEnabled(false);
                 setPaused(false);
                 setError("");
+                setTelegramAdminUserId("");
+                setTelegramBotConfigured(false);
+                setTelegramAgentConfigured(false);
+                setTelegramMessage("");
+                telegramConfigToken.current = "";
               }}
               autoComplete="off"
               spellCheck={false}
@@ -481,6 +607,18 @@ export function Overview() {
           />
         </section>
 
+        <section className="priority-grid" aria-label="Alertes par priorité">
+          {alertCounts.map(({ priority, count }) => (
+            <article
+              className={`priority-card priority-card--${priority.toLowerCase()}`}
+              key={priority}
+            >
+              <span>{priority}</span>
+              <strong>{data ? count : "—"}</strong>
+            </article>
+          ))}
+        </section>
+
         <section className="incidents-panel" aria-labelledby="log-alerts-heading">
           <div className="section-heading">
             <div>
@@ -523,9 +661,7 @@ export function Overview() {
                     <span
                       className={`severity-badge severity-badge--${alert.severity}`}
                     >
-                      {alert.priority
-                        ? `${alert.priority} · ${severityLabel(alert.severity)}`
-                        : severityLabel(alert.severity)}
+                      {`${alertPriority(alert)} · ${severityLabel(alert.severity)}`}
                     </span>
                     <time className="log-alert__date" dateTime={alert.date}>
                       {formatTimestamp(alert.date)}
@@ -541,6 +677,16 @@ export function Overview() {
                   <p>
                     <strong>Recommandation :</strong> {alert.recommendation}
                   </p>
+                  <button
+                    className="action-reject"
+                    type="button"
+                    onClick={() => {
+                      setChatAlertId(alert.id);
+                      setChatOpen(true);
+                    }}
+                  >
+                    Discuter
+                  </button>
                   {alert.action ? (
                     <div className="action-proposal">
                       <p className="action-proposal__command">
@@ -639,27 +785,95 @@ export function Overview() {
         </section>
 
         <section
-          className="discussion-panel"
-          aria-labelledby="discussion-heading"
+          className="telegram-config"
+          aria-labelledby="telegram-config-heading"
         >
           <div className="section-heading">
             <div>
-              <p className="eyebrow">Discussion</p>
-              <h2 id="discussion-heading">Agent bientôt disponible</h2>
+              <p className="eyebrow">Notifications sécurisées</p>
+              <h2 id="telegram-config-heading">Telegram</h2>
             </div>
-            <span className="coming-soon">À venir</span>
+            <span className="count-pill">
+              Bot {telegramBotConfigured ? "configuré" : "non configuré"}
+            </span>
           </div>
-          <textarea
-            aria-label="Discussion avec l’agent"
-            disabled
-            placeholder="La discussion avec l’agent sera disponible prochainement."
-            rows={2}
-          />
-          <button className="send-button" type="button" disabled>
-            Envoyer
-          </button>
+          <p>
+            Le bot envoie les nouvelles alertes P1/P2. En message privé, envoie
+            <code> /alertes </code> pour voir toutes les priorités, ou pose une
+            question à l’agent. Les actions affichent Valider/Refuser et restent
+            limitées aux commandes fixes.
+          </p>
+          <p className="updated-at">
+            Le token du bot est lu depuis
+            <code> NODEX_TELEGRAM_BOT_TOKEN </code>
+            côté serveur; il n’est jamais renvoyé au navigateur. Agent :
+            {" "}{telegramAgentConfigured ? "configuré" : "non configuré"}.
+          </p>
+          <form
+            className="telegram-config__form"
+            onSubmit={(event) => void saveTelegramConfiguration(event)}
+          >
+            <label className="token-field">
+              <span>ID numérique Telegram de l’admin</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={telegramAdminUserId}
+                onChange={(event) =>
+                  setTelegramAdminUserId(event.target.value)
+                }
+                placeholder="Ex. 123456789"
+                autoComplete="off"
+              />
+            </label>
+            <button
+              className="refresh-button"
+              type="submit"
+              disabled={telegramSaving || !token.trim()}
+            >
+              {telegramSaving ? "Enregistrement…" : "Enregistrer l’ID"}
+            </button>
+          </form>
+          {telegramMessage ? (
+            <p className="updated-at" role="status">
+              {telegramMessage}
+            </p>
+          ) : null}
         </section>
       </main>
+      {chatOpen ? (
+        <Assistant
+          token={token.trim()}
+          alertId={chatAlertId}
+          alertTitle={chatAlert?.title}
+          onClose={() => setChatOpen(false)}
+        />
+      ) : (
+        <button
+          className="chat-launcher"
+          type="button"
+          aria-label="Ouvrir l’assistant"
+          onClick={() => {
+            setChatAlertId(null);
+            setChatOpen(true);
+          }}
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            width="22"
+            height="22"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <rect x="4" y="7" width="16" height="13" rx="4" />
+            <path d="M9 7V5a3 3 0 0 1 6 0v2M8 13h.01M16 13h.01M9 17h6M2 12v3M22 12v3" />
+          </svg>
+        </button>
+      )}
     </div>
   );
 }

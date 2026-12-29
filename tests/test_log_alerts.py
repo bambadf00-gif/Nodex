@@ -41,6 +41,7 @@ def test_repeated_ssh_failures_and_success_from_same_source_are_alerted():
 
     assert [alert["severity"] for alert in alerts] == ["critical", "high"]
     critical, repeated = alerts
+    assert [alert["priority"] for alert in alerts] == ["P1", "P2"]
     assert critical["title"] == "Connexion SSH après des échecs"
     assert critical["count"] == 1
     assert repeated["title"] == "Échecs SSH répétés"
@@ -121,8 +122,8 @@ def test_unknown_ssh_user_sudo_failure_and_failed_service_are_masked():
 
     assert [(alert["title"], alert["severity"]) for alert in alerts] == [
         ("Service en échec", "high"),
-        ("Utilisateur SSH inconnu", "medium"),
         ("Échec d’authentification sudo", "medium"),
+        ("Utilisateur SSH inconnu", "medium"),
     ]
     serialized = json.dumps(alerts, ensure_ascii=False)
     assert "secret-user" not in serialized
@@ -152,6 +153,100 @@ def test_entries_outside_last_hour_or_after_now_are_ignored():
     ]
 
     assert log_alerts.analyze_journal_entries(entries, now=NOW) == []
+
+
+def test_nginx_lifecycle_is_p4_and_three_starts_escalate_to_p2():
+    """Les actions nginx sont P4; trois démarrages en dix minutes passent P2."""
+    entries = [
+        _entry(
+            seconds_ago,
+            "Started nginx.service - The nginx HTTP server",
+            "systemd",
+            _PID="1",
+            PRIORITY="6",
+        )
+        for seconds_ago in (540, 300, 60)
+    ]
+    entries.append(
+        _entry(
+            30,
+            "Stopping nginx.service - The nginx HTTP server",
+            "systemd",
+            _PID="1",
+            PRIORITY="6",
+        )
+    )
+
+    alerts = log_alerts.analyze_journal_entries(entries, now=NOW)
+
+    assert [(alert["title"], alert["priority"]) for alert in alerts] == [
+        ("Démarrages répétés de nginx", "P2"),
+        ("Arrêt de nginx", "P4"),
+        ("Démarrage de nginx", "P4"),
+    ]
+    assert next(
+        alert for alert in alerts if alert["title"] == "Arrêt de nginx"
+    )["action_type"] == "nginx_restart"
+    burst = alerts[0]
+    assert burst["count"] == 3
+    assert burst["action_type"] == "error_diagnostics"
+
+
+def test_other_journal_errors_are_masked_grouped_and_limited_to_ten():
+    """Les erreurs restantes sont groupées par source et plafonnées à dix."""
+    entries = [
+        _entry(
+            index * 10,
+            f"Private message {index}",
+            "worker",
+            SYSLOG_IDENTIFIER=f"worker-{index}",
+            PRIORITY="3",
+        )
+        for index in range(11)
+    ]
+    entries.extend(
+        [
+            _entry(
+                5,
+                "Another private message",
+                "worker",
+                SYSLOG_IDENTIFIER="worker-0",
+                PRIORITY="3",
+            ),
+        ]
+    )
+
+    alerts = log_alerts.analyze_journal_entries(entries, now=NOW)
+
+    assert len(alerts) == 10
+    assert all(alert["priority"] == "P4" for alert in alerts)
+    assert sorted(alert["count"] for alert in alerts) == [1] * 9 + [2]
+    assert all(
+        "Private message" not in json.dumps(alert, ensure_ascii=False)
+        and "worker-" not in json.dumps(alert, ensure_ascii=False)
+        for alert in alerts
+    )
+
+
+def test_failed_nginx_service_is_p2_with_restart_action_type():
+    """Un échec nginx identifié dans systemd reçoit P2 et l'action dédiée."""
+    entries = [
+        _entry(
+            30,
+            "Failed to start nginx.service - Private service details",
+            "systemd",
+            _PID="1",
+            PRIORITY="3",
+        )
+    ]
+
+    alerts = log_alerts.analyze_journal_entries(entries, now=NOW)
+
+    assert len(alerts) == 1
+    assert alerts[0]["priority"] == "P2"
+    assert alerts[0]["kind"] == "nginx_failure"
+    assert alerts[0]["action_type"] == "nginx_restart"
+    assert "nginx.service" not in json.dumps(alerts, ensure_ascii=False)
 
 
 def test_journal_command_is_fixed_unprivileged_and_line_bounded(monkeypatch):
