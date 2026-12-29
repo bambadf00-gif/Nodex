@@ -66,8 +66,8 @@ Git
 
 État du projet
 
-Phase actuelle : phase 4 — détection déterministe des incidents implémentée,
-validation Ubuntu à venir.
+Phase actuelle : backend FastAPI minimal en cours; les phases 1 à 4 sont
+implémentées, la validation réelle sur Ubuntu reste à effectuer.
 
 Modules développés
 
@@ -84,6 +84,10 @@ Modules développés
 - NODEX Incident Analysis : transforme les événements du Data Engine en
   incidents suivis, applique des règles déterministes et utilise l'historique
   fourni par l'appelant sans base de données ni intelligence artificielle.
+- NODEX Backend : une API FastAPI en lecture seule rassemble le rapport du Data
+  Engine et l'analyse des incidents sur l'hôte où elle tourne. L'historique
+  nécessaire aux mesures consécutives est conservé en mémoire pendant le
+  processus.
 
 État du Software Inventory
 
@@ -108,19 +112,30 @@ Modules développés
 - Les tests unitaires sont simulés et conçus pour fonctionner sous Windows ;
   une validation de bout en bout sur Ubuntu reste à effectuer.
 
+État du Backend
+
+- Une route de statut protégée par jeton retourne les données du Data Engine
+  et l'analyse des incidents.
+- L'historique est uniquement en mémoire et est perdu au redémarrage.
+- L'adaptateur MCP est configuré pour appeler l'API; il nécessite l'adresse
+  privée de la VM et le jeton dans l'environnement du Gateway.
+- La validation de bout en bout sur la VM Ubuntu reste à faire.
+
 Technologies utilisées
 
 - Python 3 et psutil pour les informations système.
 - systemctl pour lire l'état des services systemd.
 - Pytest pour les tests automatisés.
-- OpenClaw est le framework prévu pour l'agent IA ; aucune intégration n'est
-  encore développée dans cette phase.
+- FastAPI et Uvicorn pour l'API backend en lecture seule.
+- Le MCP consomme le rapport du backend et refuse les réponses signalées comme
+  simulées. L'appel réel attend l'accessibilité réseau de l'API Ubuntu et la
+  configuration des variables protégées du Gateway.
 
 Les autres fonctionnalités seront développées progressivement. Le collecteur
 est documenté dans `nodex_engine/collector/README.md`, l'inventaire logiciel
 dans `nodex_engine/inventory/README.md`, le Data Engine dans
-`nodex_engine/processing/README.md` et l'analyse des incidents dans
-`nodex_engine/analysis/README.md`.
+`nodex_engine/processing/README.md`, l'analyse des incidents dans
+`nodex_engine/analysis/README.md` et le backend dans `backend/README.md`.
 
 Projet Hackathon
 

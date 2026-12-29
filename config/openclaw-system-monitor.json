@@ -2,7 +2,7 @@
   "agents": {
     "defaults": {
       "model": {
-        "primary": "openai/gpt-6-luna"
+        "primary": "ollama/qwen3:1.7b"
       },
       "skills": ["system-monitor"],
       "contextInjection": "always",
@@ -60,6 +60,10 @@
       "nodex_status": {
         "command": "python3",
         "args": ["/opt/nodex/mcp_server.py"],
+        "env": {
+          "NODEX_API_URL": "${NODEX_API_URL}",
+          "NODEX_API_TOKEN": "${NODEX_API_TOKEN}"
+        },
         "toolFilter": {
           "include": ["get_server_status"]
         }

@@ -1,41 +1,146 @@
-"""Serveur MCP local qui fournit un rapport NODEX explicitement simulé."""
+"""Serveur MCP local qui expose en lecture seule le backend NODEX."""
 
 import json
+import os
 import sys
-from datetime import datetime, timezone
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 
 PROTOCOL_VERSION = "2025-03-26"
 TOOL_NAME = "get_server_status"
+REQUEST_TIMEOUT_SECONDS = 10
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 def get_server_status():
-    """Construit un exemple de rapport, sans lire la machine réelle."""
-    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    timestamp = timestamp.replace("+00:00", "Z")
+    """Récupère un rapport réel du backend NODEX et le réduit au statut utile.
+
+    Raises:
+        RuntimeError: Si l'URL ou le jeton ne sont pas configurés.
+        ValueError: Si l'URL ou la réponse du backend ne sont pas valides.
+        URLError: Si le backend est inaccessible.
+        HTTPError: Si le backend refuse ou échoue la requête.
+    """
+    api_url = os.environ.get("NODEX_API_URL", "").strip()
+    api_token = os.environ.get("NODEX_API_TOKEN", "").strip()
+    if not api_url:
+        raise RuntimeError("La variable NODEX_API_URL n'est pas configurée.")
+    if not api_token:
+        raise RuntimeError("La variable NODEX_API_TOKEN n'est pas configurée.")
+    if any(
+        ord(character) < 33 or ord(character) > 126
+        for character in api_token
+    ):
+        raise RuntimeError("NODEX_API_TOKEN contient des caractères invalides.")
+
+    url = _status_endpoint(api_url)
+    request = Request(
+        url,
+        headers={
+            "Authorization": "Bearer " + api_token,
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    with urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        response_body = response.read(MAX_RESPONSE_BYTES + 1)
+
+    if len(response_body) > MAX_RESPONSE_BYTES:
+        raise ValueError("La réponse du backend dépasse la taille maximale.")
+
+    try:
+        backend_result = json.loads(response_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError("Le backend n'a pas retourné un JSON valide.") from error
+
+    return _compact_status(backend_result)
+
+
+def _status_endpoint(api_url):
+    """Valide l'origine configurée et construit l'URL du endpoint statut."""
+    parsed_url = urlsplit(api_url)
+    if (
+        parsed_url.scheme not in ("http", "https")
+        or not parsed_url.netloc
+        or parsed_url.username
+        or parsed_url.password
+        or parsed_url.query
+        or parsed_url.fragment
+    ):
+        raise ValueError(
+            "NODEX_API_URL doit être une URL http(s) d'origine, "
+            "sans identifiants."
+        )
+    return api_url.rstrip("/") + "/api/v1/status"
+
+
+def _compact_status(backend_result):
+    """Ne transmet que les données utiles à une réponse de statut."""
+    if not isinstance(backend_result, dict):
+        raise ValueError("Le backend doit retourner un objet JSON.")
+    if backend_result.get("simulation") is not False:
+        raise ValueError(
+            "Le backend n'a pas confirmé que les données sont réelles."
+        )
+
+    report = backend_result.get("report")
+    analysis = backend_result.get("analysis")
+    if not isinstance(report, dict) or not isinstance(analysis, dict):
+        raise ValueError(
+            "La réponse du backend ne respecte pas le schéma NODEX."
+        )
+
+    metrics = report.get("metrics")
+    if not isinstance(metrics, dict):
+        metrics = {}
+    inventory = report.get("software_inventory")
+    if isinstance(inventory, dict):
+        inventory_summary = {
+            "total": inventory.get("total"),
+            "by_manager": inventory.get("by_manager"),
+        }
+    else:
+        inventory_summary = None
 
     return {
-        "timestamp": timestamp,
-        "simulation": True,
-        "simulation_notice": (
-            "Données fictives de démonstration; elles ne décrivent pas "
-            "un serveur réel."
-        ),
-        "system": {
-            "hostname": "serveur-demo-nodex",
-            "operating_system": "Ubuntu 24.04 LTS",
-            "architecture": "x86_64",
-        },
+        "timestamp": backend_result.get("timestamp", report.get("timestamp")),
+        "simulation": False,
+        "system": report.get("system"),
         "metrics": {
-            "cpu": {"usage_percent": 17.5, "logical_cores": 4},
-            "memory": {"usage_percent": 43.0},
-            "disk": [{"mountpoint": "/", "usage_percent": 31.0}],
+            key: metrics.get(key)
+            for key in ("cpu", "memory", "disk", "services")
+            if key in metrics
         },
-        "services": [
-            {"name": "ssh", "active_state": "active"},
-            {"name": "systemd-timesyncd", "active_state": "active"},
-        ],
-        "events": [],
+        "software_inventory": inventory_summary,
+        "events": report.get("events", []),
+        "errors": report.get("errors", []),
+        "analysis": {
+            "incidents": analysis.get("incidents", []),
+            "missing_monitored_services": analysis.get(
+                "missing_monitored_services", []
+            ),
+            "summary": analysis.get("summary", {}),
+        },
+    }
+
+
+def _tool_error(request_id, error):
+    """Construit une erreur MCP lisible sans exposer l'URL ou le jeton."""
+    if isinstance(error, HTTPError):
+        message = "Le backend NODEX a répondu HTTP {}.".format(error.code)
+    elif isinstance(error, (URLError, OSError)):
+        message = "Le backend NODEX est inaccessible."
+    else:
+        message = str(error)
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "result": {
+            "content": [{"type": "text", "text": message}],
+            "isError": True,
+        },
     }
 
 
@@ -89,8 +194,8 @@ def handle_message(message):
                     {
                         "name": TOOL_NAME,
                         "description": (
-                            "Retourne un rapport NODEX de démonstration, "
-                            "explicitement simulé."
+                            "Récupère en lecture seule le statut réel du serveur "
+                            "auprès du backend NODEX."
                         ),
                         "inputSchema": {
                             "type": "object",
@@ -98,8 +203,8 @@ def handle_message(message):
                                 "question": {
                                     "type": "string",
                                     "description": (
-                                        "Optional user question; it does not "
-                                        "change the simulated report."
+                                        "Question facultative; elle ne modifie "
+                                        "pas la collecte."
                                     ),
                                 }
                             },
@@ -143,7 +248,16 @@ def handle_message(message):
                 "The question field must be a string",
             )
 
-        report = get_server_status()
+        try:
+            report = get_server_status()
+        except (
+            HTTPError,
+            URLError,
+            OSError,
+            RuntimeError,
+            ValueError,
+        ) as error:
+            return _tool_error(request_id, error)
         return {
             "jsonrpc": "2.0",
             "id": request_id,
