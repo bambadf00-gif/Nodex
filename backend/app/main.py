@@ -11,6 +11,7 @@ from threading import Event, Lock, Thread
 import time
 from typing import AsyncIterator, Literal, Optional
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -24,24 +25,16 @@ from nodex_engine.processing import collect_data_report
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-    worker = None
-    stop_event = None
+    stop_event = Event()
+    application.state.telegram_stop_event = stop_event
+    application.state.telegram_thread = None
     if os.environ.get("NODEX_TELEGRAM_BOT_TOKEN"):
-        stop_event = Event()
-        worker = Thread(
-            target=_telegram_worker,
-            args=(stop_event,),
-            name="nodex-telegram-bot",
-            daemon=True,
-        )
-        application.state.telegram_stop_event = stop_event
-        application.state.telegram_thread = worker
-        worker.start()
+        _start_telegram_worker()
     try:
         yield
     finally:
-        if stop_event is not None:
-            stop_event.set()
+        stop_event.set()
+        worker = application.state.telegram_thread
         if worker is not None:
             worker.join(timeout=1)
         application.state.telegram_stop_event = None
@@ -68,6 +61,25 @@ app.state.telegram_admin_user_id = os.environ.get(
 app.state.telegram_notified_alerts = set()
 app.state.telegram_stop_event = None
 app.state.telegram_thread = None
+app.state.runtime_settings = {}
+
+
+def _start_telegram_worker():
+    stop_event = app.state.telegram_stop_event
+    thread = app.state.telegram_thread
+    if stop_event is None or stop_event.is_set():
+        return
+    if thread is not None and thread.is_alive():
+        return
+    thread = Thread(
+        target=_telegram_worker,
+        args=(stop_event,),
+        name="nodex-telegram-bot",
+        daemon=True,
+    )
+    app.state.telegram_thread = thread
+    thread.start()
+
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 _logger = logging.getLogger(__name__)
@@ -97,6 +109,40 @@ _FIXED_ACTIONS = {
         ("journalctl", "-p", "err", "-n", "20", "--no-pager"),
     ),
 }
+_SETTING_ENV_NAMES = {
+    "llm_base_url": "LLM_BASE_URL",
+    "llm_model": "LLM_MODEL",
+    "llm_api_key": "LLM_API_KEY",
+    "telegram_bot_token": "NODEX_TELEGRAM_BOT_TOKEN",
+    "telegram_admin_user_id": "NODEX_TELEGRAM_ADMIN_USER_ID",
+}
+
+
+def _configured_value(name):
+    runtime_settings = app.state.runtime_settings
+    if name in runtime_settings:
+        return runtime_settings[name]
+    return os.environ.get(_SETTING_ENV_NAMES[name], "")
+
+
+def _agent_is_configured():
+    return all(
+        _configured_value(name)
+        for name in ("llm_base_url", "llm_model", "llm_api_key")
+    )
+
+
+def _safe_runtime_settings():
+    return {
+        "llm_base_url": _configured_value("llm_base_url"),
+        "llm_model": _configured_value("llm_model"),
+        "llm_api_key_configured": bool(_configured_value("llm_api_key")),
+        "telegram_bot_token_configured": bool(
+            _configured_value("telegram_bot_token")
+        ),
+        "telegram_admin_user_id": _configured_value("telegram_admin_user_id"),
+        "agent_configured": _agent_is_configured(),
+    }
 
 
 class ActionDecision(BaseModel):
@@ -119,6 +165,21 @@ class TelegramAdminConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     admin_user_id: str = Field(pattern=r"^[1-9][0-9]{0,19}$")
+
+
+class RuntimeSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    llm_base_url: Optional[str] = Field(default=None, max_length=2048)
+    llm_model: Optional[str] = Field(default=None, max_length=200)
+    llm_api_key: Optional[str] = Field(default=None, max_length=4096)
+    clear_llm_api_key: bool = False
+    telegram_bot_token: Optional[str] = Field(default=None, max_length=4096)
+    clear_telegram_bot_token: bool = False
+    telegram_admin_user_id: Optional[str] = Field(
+        default=None,
+        pattern=r"^([1-9][0-9]{0,19})?$",
+    )
 
 
 class TelegramUnavailable(RuntimeError):
@@ -366,9 +427,9 @@ def _chat_context(alert_id):
 
 
 def _call_chat_model(message, context):
-    base_url = os.environ.get("LLM_BASE_URL", "").rstrip("/")
-    model = os.environ.get("LLM_MODEL", "")
-    api_key = os.environ.get("LLM_API_KEY", "")
+    base_url = _configured_value("llm_base_url").rstrip("/")
+    model = _configured_value("llm_model")
+    api_key = _configured_value("llm_api_key")
     if not base_url or not model or not api_key:
         return None
 
@@ -430,7 +491,7 @@ def _call_chat_model(message, context):
 
 
 def _telegram_call(method, payload, timeout=15):
-    token = os.environ.get("NODEX_TELEGRAM_BOT_TOKEN", "")
+    token = _configured_value("telegram_bot_token")
     if not token:
         raise TelegramUnavailable("Telegram n'est pas configuré.")
 
@@ -615,10 +676,9 @@ def _telegram_worker(stop_event):
     offset = 0
     while not stop_event.is_set():
         admin_user_id = (
-            app.state.telegram_admin_user_id
-            or os.environ.get("NODEX_TELEGRAM_ADMIN_USER_ID", "")
+            _configured_value("telegram_admin_user_id")
         )
-        if not admin_user_id or not os.environ.get("NODEX_TELEGRAM_BOT_TOKEN"):
+        if not admin_user_id or not _configured_value("telegram_bot_token"):
             stop_event.wait(5)
             continue
 
@@ -640,6 +700,8 @@ def _telegram_worker(stop_event):
                     if isinstance(update_id, int):
                         offset = max(offset, update_id + 1)
                     _process_telegram_update(update, admin_user_id)
+                if not updates:
+                    stop_event.wait(0.25)
 
             if time.monotonic() >= next_status_check:
                 status = get_server_status()
@@ -859,10 +921,7 @@ def decide_action(request: ActionDecision):
     dependencies=[Depends(_require_api_token)],
 )
 def chat(request: ChatRequest):
-    if not all(
-        os.environ.get(name)
-        for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY")
-    ):
+    if not _agent_is_configured():
         return {"answer": "Agent non configuré."}
     context = _chat_context(request.alert_id)
     answer = _call_chat_model(request.message.strip(), context)
@@ -874,18 +933,11 @@ def chat(request: ChatRequest):
     dependencies=[Depends(_require_api_token)],
 )
 def get_telegram_config():
+    settings = _safe_runtime_settings()
     return {
-        "bot_configured": bool(
-            os.environ.get("NODEX_TELEGRAM_BOT_TOKEN")
-        ),
-        "agent_configured": all(
-            os.environ.get(name)
-            for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY")
-        ),
-        "admin_user_id": (
-            app.state.telegram_admin_user_id
-            or os.environ.get("NODEX_TELEGRAM_ADMIN_USER_ID", "")
-        ),
+        "bot_configured": settings["telegram_bot_token_configured"],
+        "agent_configured": settings["agent_configured"],
+        "admin_user_id": settings["telegram_admin_user_id"],
     }
 
 
@@ -895,5 +947,66 @@ def get_telegram_config():
 )
 def save_telegram_config(request: TelegramAdminConfig):
     app.state.telegram_admin_user_id = request.admin_user_id
+    app.state.runtime_settings["telegram_admin_user_id"] = request.admin_user_id
     app.state.telegram_notified_alerts = set()
+    if _configured_value("telegram_bot_token"):
+        _start_telegram_worker()
     return get_telegram_config()
+
+
+@app.get(
+    "/api/v1/settings",
+    dependencies=[Depends(_require_api_token)],
+)
+def get_runtime_settings():
+    return _safe_runtime_settings()
+
+
+@app.put(
+    "/api/v1/settings",
+    dependencies=[Depends(_require_api_token)],
+)
+def update_runtime_settings(request: RuntimeSettingsUpdate):
+    settings = app.state.runtime_settings
+    if request.llm_base_url is not None:
+        base_url = request.llm_base_url.strip()
+        try:
+            parsed = urlsplit(base_url) if base_url else None
+        except ValueError:
+            parsed = None
+        if base_url and (
+            parsed is None
+            or parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "L'URL LLM doit être HTTP(S), sans identifiants ni paramètres."
+                ),
+            )
+        settings["llm_base_url"] = base_url.rstrip("/")
+    if request.llm_model is not None:
+        settings["llm_model"] = request.llm_model.strip()
+    if request.clear_llm_api_key:
+        settings["llm_api_key"] = ""
+    elif request.llm_api_key and request.llm_api_key.strip():
+        settings["llm_api_key"] = request.llm_api_key.strip()
+
+    if request.clear_telegram_bot_token:
+        settings["telegram_bot_token"] = ""
+    elif request.telegram_bot_token and request.telegram_bot_token.strip():
+        settings["telegram_bot_token"] = request.telegram_bot_token.strip()
+
+    if request.telegram_admin_user_id is not None:
+        settings["telegram_admin_user_id"] = request.telegram_admin_user_id
+        app.state.telegram_admin_user_id = request.telegram_admin_user_id
+        app.state.telegram_notified_alerts = set()
+    if _configured_value("telegram_bot_token"):
+        _start_telegram_worker()
+
+    return _safe_runtime_settings()

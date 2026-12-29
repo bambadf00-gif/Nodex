@@ -67,27 +67,30 @@ Il n'envoie que des métriques résumées, des incidents filtrés et des alertes
 dont la preuve est déjà masquée; les journaux bruts ne sont jamais ajoutés au
 contexte. `alert_id`, s'il est fourni, limite les alertes du contexte. L'agent
 est invité à répondre en français, à présenter les causes comme des hypothèses
-et à ne rien exécuter. Sans les trois variables, l'API répond `Agent non
+et à ne rien exécuter. Les paramètres peuvent être fournis par l'environnement
+ou saisis dans l'onglet Paramètres du dashboard. Les valeurs saisies sont
+gardées uniquement dans la mémoire du backend, jamais retournées par l'API, et
+perdues au redémarrage. Sans endpoint, modèle et clé, l'API répond `Agent non
 configuré.`. Une erreur du fournisseur est retournée explicitement en HTTP 502.
 
 ## Bot Telegram
 
-Configurez `NODEX_TELEGRAM_BOT_TOKEN` dans l'environnement du backend. Le bot
-utilise la récupération périodique Telegram (aucun port entrant ou webhook
-public nécessaire) et envoie uniquement les nouvelles alertes P1/P2. Les
-alertes affichent les mêmes boutons `Valider`/`Refuser` que le dashboard; une
-validation déclenche uniquement l'action fixe associée à cette alerte. Le
-texte libre envoyé au bot est transmis à l'agent avec le contexte NODEX masqué;
-l'agent ne lance jamais de commande. Envoyez `/alertes` pour recevoir toutes
-les priorités, dont P3/P4.
+Le token du bot peut être défini par `NODEX_TELEGRAM_BOT_TOKEN` ou saisi dans
+l'onglet Paramètres. Le bot utilise la récupération périodique Telegram (aucun
+port entrant ou webhook public nécessaire) et envoie uniquement les nouvelles
+alertes P1/P2. Les alertes affichent les mêmes boutons `Valider`/`Refuser` que
+le dashboard; une validation déclenche uniquement l'action fixe associée à
+cette alerte. Le texte libre envoyé au bot est transmis à l'agent avec le
+contexte NODEX masqué; l'agent ne lance jamais de commande. Envoyez `/alertes`
+pour recevoir toutes les priorités, dont P3/P4.
 
 Dans le dashboard, renseignez l'ID numérique du compte Telegram privé autorisé.
 Seuls les messages et validations venant de cet ID dans sa conversation privée
-avec le bot sont acceptés. L'ID saisi dans le dashboard reste en mémoire
-jusqu'au redémarrage; définissez aussi `NODEX_TELEGRAM_ADMIN_USER_ID` dans
-l'environnement pour le conserver après redémarrage. Le token du bot n'est
-jamais retourné au navigateur. L'utilisateur d'exécution doit pouvoir joindre
-`api.telegram.org` en HTTPS.
+avec le bot sont acceptés. Les secrets saisis dans Paramètres sont gardés côté
+backend jusqu'au redémarrage; définissez les variables d'environnement pour
+restaurer la configuration automatiquement après redémarrage. Le token du bot
+n'est jamais retourné au navigateur. L'utilisateur d'exécution doit pouvoir
+joindre `api.telegram.org` en HTTPS.
 
 ## Connexion de l'outil MCP
 
@@ -115,9 +118,11 @@ virgules, par exemple `ssh`. `nginx.service` est ajouté automatiquement.
 
 ## Installation et lancement
 
-Depuis la racine du dépôt, sur l'hôte Linux à surveiller, configurez le jeton
-et la clé dans l'environnement du processus. `read -s` évite de saisir la clé
-dans la ligne de commande ou dans un fichier suivi par Git :
+Depuis la racine du dépôt, sur l'hôte Linux à surveiller, vous pouvez définir
+les secrets dans l'environnement du processus ou ouvrir le dashboard puis les
+saisir dans Paramètres. Les valeurs saisies dans l'UI sont temporaires et
+perdues au redémarrage. `read -s` évite de saisir les secrets en clair dans la
+ligne de commande :
 
 ```bash
 python3 -m pip install -r requirements.txt

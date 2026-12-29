@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Assistant } from "../components/Assistant";
 import { PageHeader } from "../components/PageHeader";
+import {
+  SettingsPanel,
+  type RuntimeSettingsUpdate,
+  type ServerSettings,
+} from "../components/SettingsPanel";
 
 type UsageMetric = {
   usage_percent?: number | null;
@@ -68,12 +73,6 @@ type StatusPayload = {
   action_history?: ActionHistoryEntry[];
 };
 
-type TelegramConfig = {
-  bot_configured: boolean;
-  agent_configured: boolean;
-  admin_user_id: string;
-};
-
 type MetricCardProps = {
   label: string;
   value: string;
@@ -110,12 +109,15 @@ function isLogAlert(value: unknown): value is LogAlert {
   );
 }
 
-function isTelegramConfig(value: unknown): value is TelegramConfig {
+function isServerSettings(value: unknown): value is ServerSettings {
   return (
     isRecord(value) &&
-    typeof value.bot_configured === "boolean" &&
-    typeof value.agent_configured === "boolean" &&
-    typeof value.admin_user_id === "string"
+    typeof value.llm_base_url === "string" &&
+    typeof value.llm_model === "string" &&
+    typeof value.llm_api_key_configured === "boolean" &&
+    typeof value.telegram_bot_token_configured === "boolean" &&
+    typeof value.telegram_admin_user_id === "string" &&
+    typeof value.agent_configured === "boolean"
   );
 }
 
@@ -213,8 +215,12 @@ function errorText(status: number, detail: unknown): string {
 }
 
 export function Overview() {
+  const [activeTab, setActiveTab] = useState<"overview" | "settings">(
+    "overview",
+  );
   const [token, setToken] = useState("");
   const [data, setData] = useState<StatusPayload | null>(null);
+  const [settings, setSettings] = useState<ServerSettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(false);
@@ -227,11 +233,9 @@ export function Overview() {
   const [actionNotice, setActionNotice] = useState("");
   const [chatOpen, setChatOpen] = useState(false);
   const [chatAlertId, setChatAlertId] = useState<string | null>(null);
-  const [telegramAdminUserId, setTelegramAdminUserId] = useState("");
-  const [telegramBotConfigured, setTelegramBotConfigured] = useState(false);
-  const [telegramAgentConfigured, setTelegramAgentConfigured] = useState(false);
-  const [telegramSaving, setTelegramSaving] = useState(false);
-  const [telegramMessage, setTelegramMessage] = useState("");
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState("");
+  const [settingsError, setSettingsError] = useState("");
   const requestInFlight = useRef(false);
   const requestVersion = useRef(0);
   const telegramConfigToken = useRef("");
@@ -272,22 +276,20 @@ export function Overview() {
         if (telegramConfigToken.current !== bearerToken) {
           telegramConfigToken.current = bearerToken;
           try {
-            const configResponse = await fetch("/api/v1/telegram/config", {
+            const configResponse = await fetch("/api/v1/settings", {
               headers: { Authorization: `Bearer ${bearerToken}` },
             });
             const configBody: unknown = await configResponse
               .json()
               .catch(() => null);
-            if (configResponse.ok && isTelegramConfig(configBody)) {
-              setTelegramAdminUserId(configBody.admin_user_id);
-              setTelegramBotConfigured(configBody.bot_configured);
-              setTelegramAgentConfigured(configBody.agent_configured);
-              setTelegramMessage("");
+            if (configResponse.ok && isServerSettings(configBody)) {
+              setSettings(configBody);
+              setSettingsError("");
             } else {
-              setTelegramMessage("Configuration Telegram indisponible.");
+              setSettingsError("Impossible de charger les paramètres serveur.");
             }
           } catch {
-            setTelegramMessage("Configuration Telegram indisponible.");
+            setSettingsError("Impossible de charger les paramètres serveur.");
           }
         }
       }
@@ -312,12 +314,12 @@ export function Overview() {
     return () => window.clearInterval(timer);
   }, [autoRefreshEnabled, paused, refreshStatus, token]);
 
-  async function refresh(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function connectToApi() {
     const bearerToken = token.trim();
     if (!bearerToken) {
       requestVersion.current += 1;
       setData(null);
+      setSettings(null);
       setLastUpdatedAt(null);
       setAutoRefreshEnabled(false);
       setError("Saisis le jeton API pour charger l’état du serveur.");
@@ -395,29 +397,29 @@ export function Overview() {
     }
   }
 
-  async function saveTelegramConfiguration(
-    event: FormEvent<HTMLFormElement>,
-  ) {
-    event.preventDefault();
+  async function saveRuntimeSettings(
+    payload: RuntimeSettingsUpdate,
+  ): Promise<boolean> {
     const bearerToken = token.trim();
-    if (!bearerToken || !/^[1-9][0-9]{0,19}$/.test(telegramAdminUserId)) {
-      setTelegramMessage("Saisis un ID Telegram numérique valide.");
-      return;
+    if (!bearerToken) {
+      setSettingsError("Saisis le jeton API NODEX avant d’enregistrer.");
+      return false;
     }
 
-    setTelegramSaving(true);
-    setTelegramMessage("");
+    setSettingsSaving(true);
+    setSettingsError("");
+    setSettingsMessage("");
     try {
-      const response = await fetch("/api/v1/telegram/config", {
+      const response = await fetch("/api/v1/settings", {
         method: "PUT",
         headers: {
           Authorization: `Bearer ${bearerToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ admin_user_id: telegramAdminUserId }),
+        body: JSON.stringify(payload),
       });
       const body: unknown = await response.json().catch(() => null);
-      if (!response.ok || !isTelegramConfig(body)) {
+      if (!response.ok || !isServerSettings(body)) {
         throw new Error(
           errorText(
             response.status,
@@ -425,18 +427,20 @@ export function Overview() {
           ),
         );
       }
-      setTelegramAdminUserId(body.admin_user_id);
-      setTelegramBotConfigured(body.bot_configured);
-      setTelegramAgentConfigured(body.agent_configured);
-      setTelegramMessage("ID Telegram enregistré sur le backend.");
+      setSettings(body);
+      setSettingsMessage(
+        "Paramètres enregistrés en mémoire sur le backend.",
+      );
+      return true;
     } catch (saveError) {
-      setTelegramMessage(
+      setSettingsError(
         saveError instanceof Error
           ? saveError.message
-          : "Impossible d’enregistrer l’ID Telegram.",
+          : "Impossible d’enregistrer les paramètres.",
       );
+      return false;
     } finally {
-      setTelegramSaving(false);
+      setSettingsSaving(false);
     }
   }
 
@@ -488,8 +492,93 @@ export function Overview() {
 
   return (
     <div className="app-shell">
-      <PageHeader title="NODEX · Vue d’ensemble" />
+      <aside className="app-sidebar">
+        <div className="app-brand">
+          <span className="app-brand__mark">N</span>
+          <span>NODEX</span>
+        </div>
+        <nav className="app-nav" aria-label="Navigation principale">
+          <button
+            className={activeTab === "overview" ? "is-active" : ""}
+            type="button"
+            aria-current={activeTab === "overview" ? "page" : undefined}
+            onClick={() => setActiveTab("overview")}
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              width="19"
+              height="19"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+            >
+              <rect x="3" y="3" width="8" height="8" rx="2" />
+              <rect x="13" y="3" width="8" height="5" rx="2" />
+              <rect x="13" y="10" width="8" height="11" rx="2" />
+              <rect x="3" y="13" width="8" height="8" rx="2" />
+            </svg>
+            <span>Vue d’ensemble</span>
+          </button>
+          <button
+            className={activeTab === "settings" ? "is-active" : ""}
+            type="button"
+            aria-current={activeTab === "settings" ? "page" : undefined}
+            onClick={() => setActiveTab("settings")}
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              width="19"
+              height="19"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.8 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.8-1l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.8-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.8 1l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 2Z" />
+            </svg>
+            <span>Paramètres</span>
+          </button>
+        </nav>
+        <div className="app-sidebar__status">
+          <span className={`source-badge__dot${data && !error ? " is-online" : ""}${error ? " is-error" : ""}`} />
+          <span>{data && !error ? "Serveur connecté" : "Serveur hors ligne"}</span>
+        </div>
+      </aside>
 
+      <div className="app-content">
+        <PageHeader
+          title={
+            activeTab === "overview"
+              ? "Vue d’ensemble"
+              : "Paramètres"
+          }
+        />
+        {activeTab === "settings" ? (
+          <SettingsPanel
+            apiToken={token}
+            settings={settings}
+            saving={settingsSaving}
+            message={settingsMessage}
+            error={settingsError || error}
+            onApiTokenChange={(value) => {
+              requestVersion.current += 1;
+              setToken(value);
+              setData(null);
+              setSettings(null);
+              setLastUpdatedAt(null);
+              setAutoRefreshEnabled(false);
+              setPaused(false);
+              setError("");
+              setSettingsError("");
+              setSettingsMessage("");
+              telegramConfigToken.current = "";
+            }}
+            onConnect={() => void connectToApi()}
+            onSave={saveRuntimeSettings}
+          />
+        ) : (
       <main className="dashboard">
         <section className="intro">
           <div>
@@ -513,33 +602,13 @@ export function Overview() {
           </div>
         </section>
 
-        <form className="connection-card" onSubmit={refresh}>
-          <label className="token-field">
-            <span>Jeton API</span>
-            <input
-              type="password"
-              value={token}
-              onChange={(event) => {
-                requestVersion.current += 1;
-                setToken(event.target.value);
-                setData(null);
-                setLastUpdatedAt(null);
-                setAutoRefreshEnabled(false);
-                setPaused(false);
-                setError("");
-                setTelegramAdminUserId("");
-                setTelegramBotConfigured(false);
-                setTelegramAgentConfigured(false);
-                setTelegramMessage("");
-                telegramConfigToken.current = "";
-              }}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="Saisis ton jeton"
-              aria-label="Jeton API"
-            />
-          </label>
-          <button className="refresh-button" type="submit" disabled={loading}>
+        <div className="overview-refresh-controls">
+          <button
+            className="refresh-button"
+            type="button"
+            onClick={() => void connectToApi()}
+            disabled={loading || !token.trim()}
+          >
             {loading ? "Chargement…" : "Actualiser"}
           </button>
           {autoRefreshEnabled ? (
@@ -551,7 +620,16 @@ export function Overview() {
               {paused ? "Reprendre" : "Pause"}
             </button>
           ) : null}
-        </form>
+          {!token.trim() ? (
+            <button
+              className="settings-link"
+              type="button"
+              onClick={() => setActiveTab("settings")}
+            >
+              Configurer la connexion
+            </button>
+          ) : null}
+        </div>
 
         {autoRefreshEnabled ? (
           <p className="updated-at" role="status">
@@ -784,63 +862,9 @@ export function Overview() {
           )}
         </section>
 
-        <section
-          className="telegram-config"
-          aria-labelledby="telegram-config-heading"
-        >
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow">Notifications sécurisées</p>
-              <h2 id="telegram-config-heading">Telegram</h2>
-            </div>
-            <span className="count-pill">
-              Bot {telegramBotConfigured ? "configuré" : "non configuré"}
-            </span>
-          </div>
-          <p>
-            Le bot envoie les nouvelles alertes P1/P2. En message privé, envoie
-            <code> /alertes </code> pour voir toutes les priorités, ou pose une
-            question à l’agent. Les actions affichent Valider/Refuser et restent
-            limitées aux commandes fixes.
-          </p>
-          <p className="updated-at">
-            Le token du bot est lu depuis
-            <code> NODEX_TELEGRAM_BOT_TOKEN </code>
-            côté serveur; il n’est jamais renvoyé au navigateur. Agent :
-            {" "}{telegramAgentConfigured ? "configuré" : "non configuré"}.
-          </p>
-          <form
-            className="telegram-config__form"
-            onSubmit={(event) => void saveTelegramConfiguration(event)}
-          >
-            <label className="token-field">
-              <span>ID numérique Telegram de l’admin</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={telegramAdminUserId}
-                onChange={(event) =>
-                  setTelegramAdminUserId(event.target.value)
-                }
-                placeholder="Ex. 123456789"
-                autoComplete="off"
-              />
-            </label>
-            <button
-              className="refresh-button"
-              type="submit"
-              disabled={telegramSaving || !token.trim()}
-            >
-              {telegramSaving ? "Enregistrement…" : "Enregistrer l’ID"}
-            </button>
-          </form>
-          {telegramMessage ? (
-            <p className="updated-at" role="status">
-              {telegramMessage}
-            </p>
-          ) : null}
-        </section>
       </main>
+        )}
+      </div>
       {chatOpen ? (
         <Assistant
           token={token.trim()}

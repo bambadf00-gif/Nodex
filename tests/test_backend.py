@@ -69,6 +69,8 @@ def reset_api_state(monkeypatch):
     app_state.suppressed_nginx_state = None
     app_state.action_history = []
     app_state.pending_actions = {}
+    app_state.runtime_settings = {}
+    app_state.runtime_settings = {}
     app_state.telegram_admin_user_id = ""
     app_state.telegram_notified_alerts = set()
     monkeypatch.setenv("NODEX_API_TOKEN", API_TOKEN)
@@ -723,3 +725,95 @@ def test_telegram_alertes_command_can_request_all_priorities(monkeypatch):
     assert len(sent) == 2
     assert "P1 · Alerte critique" in sent[0][1]["text"]
     assert "P4 · Autre erreur" in sent[1][1]["text"]
+
+
+def test_settings_api_keeps_secrets_server_side_and_uses_runtime_llm(
+    monkeypatch,
+):
+    for name in (
+        "LLM_BASE_URL",
+        "LLM_MODEL",
+        "LLM_API_KEY",
+        "NODEX_TELEGRAM_BOT_TOKEN",
+        "NODEX_TELEGRAM_ADMIN_USER_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(
+        main,
+        "collect_data_report",
+        lambda: _report("2026-12-29T12:00:00Z"),
+    )
+    monkeypatch.setattr(main, "collect_log_alerts", lambda: [])
+    captured = {}
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return b'{"choices":[{"message":{"content":"Agent pr\\u00eat."}}]}'
+
+    def fake_urlopen(request, timeout):
+        captured["request"] = request
+        captured["timeout"] = timeout
+        return FakeResponse()
+
+    monkeypatch.setattr(main, "urlopen", fake_urlopen)
+    monkeypatch.setattr(main, "_telegram_call", lambda *_args, **_kwargs: [])
+    settings = {
+        "llm_base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "llm_model": "gemini-2.5-flash",
+        "llm_api_key": "test-gemini-secret",
+        "telegram_bot_token": "test-telegram-secret",
+        "telegram_admin_user_id": "123456789",
+    }
+
+    with TestClient(main.app) as client:
+        saved = client.put(
+            "/api/v1/settings",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+            json=settings,
+        )
+        response = client.post(
+            "/api/chat",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+            json={"message": "bonjour"},
+        )
+        config = client.get(
+            "/api/v1/settings",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+        )
+        cleared = client.put(
+            "/api/v1/settings",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+            json={
+                "clear_llm_api_key": True,
+                "clear_telegram_bot_token": True,
+            },
+        )
+        invalid_url = client.put(
+            "/api/v1/settings",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+            json={"llm_base_url": "https://user:secret@example.invalid/v1"},
+        )
+
+    assert saved.status_code == 200
+    assert "test-gemini-secret" not in saved.text
+    assert "test-telegram-secret" not in saved.text
+    assert config.json()["agent_configured"] is True
+    assert config.json()["telegram_bot_token_configured"] is True
+    assert config.json()["telegram_admin_user_id"] == "123456789"
+    assert "test-gemini-secret" not in config.text
+    assert "test-telegram-secret" not in config.text
+    assert cleared.json()["llm_api_key_configured"] is False
+    assert cleared.json()["telegram_bot_token_configured"] is False
+    assert invalid_url.status_code == 422
+    assert "secret" not in invalid_url.text
+    assert response.json() == {"answer": "Agent prêt."}
+    assert captured["request"].full_url.endswith("/chat/completions")
+    assert captured["request"].get_header("Authorization") == (
+        "Bearer test-gemini-secret"
+    )
