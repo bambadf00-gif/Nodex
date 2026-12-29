@@ -2,7 +2,8 @@ NODEX — AI Linux Server Guardian
 
 Présentation
 
-NODEX est une plateforme intelligente de surveillance et de sécurité des serveurs Linux, conçue autour d'un agent IA utilisant le framework OpenClaw.
+NODEX est une plateforme intelligente de surveillance et de sécurité des serveurs Linux.
+Pour la démo, l'agent IA est intégré au backend Python; OpenClaw n'est pas utilisé.
 
 Son objectif est de faciliter l'administration des systèmes, de détecter les pannes et les menaces, d'analyser les logiciels installés et de proposer des solutions adaptées.
 
@@ -24,7 +25,7 @@ Architecture prévue
 
 NODEX repose sur plusieurs composants :
 
-OpenClaw : framework de l'agent IA.
+Agent Python du backend : discussion et analyse limitée des alertes.
 
 NODEX Engine : collecte et analyse des données du serveur.
 
@@ -33,6 +34,9 @@ Backend FastAPI : API, gestion des alertes et validation des interventions.
 Frontend React : tableau de bord de supervision.
 
 SQLite : stockage des données et de l'historique.
+
+OpenClaw reste présent dans le dépôt comme intégration prévue, mais n'est pas
+utilisé par le dashboard ni par l'agent Python de la démo.
 
 Sécurité
 
@@ -54,7 +58,7 @@ Ubuntu Linux
 
 Python
 
-OpenClaw
+OpenClaw (présent dans le dépôt, non utilisé pour la démo)
 
 FastAPI
 
@@ -66,8 +70,8 @@ Git
 
 État du projet
 
-Phase actuelle : backend FastAPI minimal en cours; les phases 1 à 4 sont
-implémentées, la validation réelle sur Ubuntu reste à effectuer.
+Phase actuelle : démo avec backend FastAPI, alertes, actions protégées et agent
+Python; la validation réelle sur Ubuntu reste à effectuer.
 
 Modules développés
 

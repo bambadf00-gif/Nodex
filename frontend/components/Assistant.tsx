@@ -4,6 +4,7 @@ type ChatMessage = {
   id: number;
   role: "user" | "assistant";
   text: string;
+  toolsUsed?: string[];
 };
 
 type AssistantProps = {
@@ -13,13 +14,32 @@ type AssistantProps = {
   onClose: () => void;
 };
 
-function isChatResponse(value: unknown): value is { answer: string } {
+function isChatResponse(
+  value: unknown,
+): value is { answer: string; tools_used?: string[] } {
   return (
     typeof value === "object" &&
     value !== null &&
     "answer" in value &&
-    typeof value.answer === "string"
+    typeof value.answer === "string" &&
+    (!("tools_used" in value) ||
+      (Array.isArray(value.tools_used) &&
+        value.tools_used.every((tool) => typeof tool === "string")))
   );
+}
+
+function responseError(status: number, body: unknown): string {
+  if (status === 401) return "Jeton NODEX invalide ou absent.";
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "detail" in body &&
+    typeof body.detail === "string" &&
+    body.detail.length > 0
+  ) {
+    return body.detail;
+  }
+  return `Le backend a répondu avec le statut HTTP ${status}.`;
 }
 
 export function Assistant({
@@ -55,16 +75,20 @@ export function Assistant({
         body: JSON.stringify({ message, alert_id: alertId }),
       });
       const body: unknown = await response.json().catch(() => null);
-      if (!response.ok || !isChatResponse(body)) {
-        throw new Error(
-          response.status === 401
-            ? "Jeton invalide ou absent."
-            : "L’agent n’a pas pu répondre.",
-        );
+      if (!response.ok) {
+        throw new Error(responseError(response.status, body));
+      }
+      if (!isChatResponse(body)) {
+        throw new Error("Réponse invalide du backend de l’agent.");
       }
       setMessages((current) => [
         ...current,
-        { id: current.length, role: "assistant", text: body.answer },
+        {
+          id: current.length,
+          role: "assistant",
+          text: body.answer,
+          toolsUsed: body.tools_used ?? [],
+        },
       ]);
     } catch (sendError) {
       setError(
@@ -101,6 +125,12 @@ export function Assistant({
         {messages.map((item) => (
           <p className={`chat-message chat-message--${item.role}`} key={item.id}>
             {item.text}
+            {item.role === "assistant" ? (
+              <span className="chat-message__tools">
+                Outils utilisés :{" "}
+                {item.toolsUsed?.length ? item.toolsUsed.join(", ") : "aucun"}
+              </span>
+            ) : null}
           </p>
         ))}
         {busy ? <p className="chat-panel__intro">Réponse en cours…</p> : null}

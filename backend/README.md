@@ -16,6 +16,8 @@ Les actions restent limitées aux commandes fixes définies par le backend.
 - `report` : rapport des phases 1 à 3.
 - `analysis` : incidents de la phase 4.
 - `alerts` : alertes déterministes extraites des journaux systemd récents.
+- `alerts[].agent_analysis` : analyse facultative, seulement sur les alertes
+  P1/P2 analysées par le worker.
 - `alerts_error` : erreur explicite si les journaux ne sont pas accessibles.
 - `action_history` : les 100 dernières décisions d'action.
 
@@ -24,10 +26,10 @@ entrées de la dernière heure. Elle détecte les échecs SSH répétés par sou
 une connexion réussie après ces échecs depuis la même source, les utilisateurs
 SSH inconnus, les échecs d'authentification sudo et les services signalés en
 échec par systemd. Les preuves renvoyées masquent les comptes, sources et noms
-de service; les recommandations sont fixes et aucune IA n'est appelée. Si
-`journalctl` manque, expire ou refuse l'accès, `alerts_error` explique que la
-surveillance n'est pas disponible plutôt que de présenter l'absence d'alertes
-comme un résultat fiable. Les droits de lecture du journal dépendent de
+de service; les recommandations sont fixes et le moteur de règles n'appelle pas
+l'IA. Si `journalctl` manque, expire ou refuse l'accès, `alerts_error` explique
+que la surveillance n'est pas disponible plutôt que de présenter l'absence
+d'alertes comme un résultat fiable. Les droits de lecture du journal dépendent de
 l'utilisateur exécutant l'API.
 
 L'endpoint exige un jeton Bearer dans `NODEX_API_TOKEN`. Configurez ce jeton
@@ -59,19 +61,37 @@ sudo strictement limitée à la commande de redémarrage; ne lui accordez pas de
 droits sudo généraux. L'historique et les propositions sont perdus au
 redémarrage de l'API.
 
-## Agent de discussion
+## Agent Python
 
 `POST /api/chat` exige le même jeton Bearer. Le backend appelle un endpoint
 compatible OpenAI configuré par `LLM_BASE_URL`, `LLM_MODEL` et `LLM_API_KEY`.
 Il n'envoie que des métriques résumées, des incidents filtrés et des alertes
 dont la preuve est déjà masquée; les journaux bruts ne sont jamais ajoutés au
-contexte. `alert_id`, s'il est fourni, limite les alertes du contexte. L'agent
-est invité à répondre en français, à présenter les causes comme des hypothèses
-et à ne rien exécuter. Les paramètres peuvent être fournis par l'environnement
-ou saisis dans l'onglet Paramètres du dashboard. Les valeurs saisies sont
-gardées uniquement dans la mémoire du backend, jamais retournées par l'API, et
-perdues au redémarrage. Sans endpoint, modèle et clé, l'API répond `Agent non
-configuré.`. Une erreur du fournisseur est retournée explicitement en HTTP 502.
+contexte. `alert_id`, s'il est fourni, limite les alertes du contexte. Le modèle
+peut choisir parmi trois outils Python à paramètres vides : `get_status`,
+`get_alerts` (10 entrées au maximum) et `get_recent_errors` (10 groupes P4 au
+maximum). Chaque outil ne retourne que des champs résumés et masqués; aucune
+commande ou action n'est disponible. Le backend limite à quatre appels
+d'outils par question et retourne `tools_used` avec la réponse. Le texte des
+journaux et les réponses des outils restent des données, jamais des
+instructions.
+
+Un worker Python relit l'état toutes les 30 secondes et demande une analyse
+unique pour chaque nouvelle alerte P1/P2 (identifiant et date), avec un maximum
+de 10 tentatives par heure glissante. L'analyse et les outils utilisés
+apparaissent sur l'alerte.
+Les tentatives et analyses sont gardées en mémoire et perdues au redémarrage.
+Une indisponibilité du LLM affiche une analyse indisponible, mais n'empêche pas
+la collecte ni la présentation des alertes déterministes. Les actions gardent
+leurs commandes fixes et leurs boutons `Valider`/`Refuser`; l'agent ne peut pas
+les lancer.
+
+L'agent répond en français, présente les causes comme des hypothèses et n'invente
+pas de données. Les paramètres peuvent être fournis par l'environnement ou
+saisis dans l'onglet Paramètres du dashboard. Les valeurs saisies sont gardées
+uniquement dans la mémoire du backend, jamais retournées par l'API, et perdues
+au redémarrage. Sans endpoint, modèle et clé, l'API répond `Agent non configuré.`
+Une erreur du fournisseur est retournée explicitement en HTTP 502.
 
 ## Bot Telegram
 
@@ -92,7 +112,11 @@ restaurer la configuration automatiquement après redémarrage. Le token du bot
 n'est jamais retourné au navigateur. L'utilisateur d'exécution doit pouvoir
 joindre `api.telegram.org` en HTTPS.
 
-## Connexion de l'outil MCP
+## OpenClaw et outil MCP (non utilisés pour la démo)
+
+OpenClaw n'est pas utilisé par le dashboard ni par l'agent Python de la démo.
+Ses fichiers restent dans le dépôt. Le connecteur MCP ci-dessous est une
+intégration optionnelle; il ne participe pas aux flux actuels.
 
 `skills/system-monitor/mcp_server.py` appelle exclusivement
 `GET /api/v1/status`. Le Gateway OpenClaw lui transmet ces deux variables

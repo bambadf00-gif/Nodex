@@ -24,6 +24,12 @@ type Incident = {
   status?: string;
 };
 
+type AgentAnalysis = {
+  status: "pending" | "running" | "complete" | "unavailable";
+  text: string;
+  tools_used: string[];
+};
+
 type LogAlert = {
   id: string;
   title: string;
@@ -33,6 +39,7 @@ type LogAlert = {
   count: number;
   evidence: string;
   recommendation: string;
+  agent_analysis?: AgentAnalysis;
   action?: {
     proposal_id: string;
     command: string;
@@ -97,6 +104,17 @@ function isLogAlert(value: unknown): value is LogAlert {
     typeof value.count === "number" &&
     typeof value.evidence === "string" &&
     typeof value.recommendation === "string" &&
+    (value.agent_analysis === undefined ||
+      (isRecord(value.agent_analysis) &&
+        (value.agent_analysis.status === "pending" ||
+          value.agent_analysis.status === "running" ||
+          value.agent_analysis.status === "complete" ||
+          value.agent_analysis.status === "unavailable") &&
+        typeof value.agent_analysis.text === "string" &&
+        Array.isArray(value.agent_analysis.tools_used) &&
+        value.agent_analysis.tools_used.every(
+          (tool) => typeof tool === "string",
+        ))) &&
     (value.priority === undefined ||
       value.priority === "P1" ||
       value.priority === "P2" ||
@@ -233,6 +251,9 @@ export function Overview() {
   const [actionNotice, setActionNotice] = useState("");
   const [chatOpen, setChatOpen] = useState(false);
   const [chatAlertId, setChatAlertId] = useState<string | null>(null);
+  const [selectedPriority, setSelectedPriority] =
+    useState<AlertPriority | null>(null);
+  const [alertPage, setAlertPage] = useState(0);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsMessage, setSettingsMessage] = useState("");
   const [settingsError, setSettingsError] = useState("");
@@ -486,6 +507,21 @@ export function Overview() {
     priority,
     count: logAlerts.filter((alert) => alertPriority(alert) === priority).length,
   }));
+  const filteredAlerts = selectedPriority
+    ? logAlerts.filter((alert) => alertPriority(alert) === selectedPriority)
+    : logAlerts;
+  const alertsPerPage = 6;
+  const alertPageCount = Math.ceil(filteredAlerts.length / alertsPerPage);
+  const currentAlertPage = Math.min(alertPage, Math.max(0, alertPageCount - 1));
+  const pageAlerts = filteredAlerts.slice(
+    currentAlertPage * alertsPerPage,
+    (currentAlertPage + 1) * alertsPerPage,
+  );
+  const firstVisibleAlert = currentAlertPage * alertsPerPage + 1;
+  const lastVisibleAlert = Math.min(
+    (currentAlertPage + 1) * alertsPerPage,
+    filteredAlerts.length,
+  );
   const systemSource = data?.report.sources?.system_collector?.status;
   const inventorySource = data?.report.sources?.software_inventory?.status;
   const isPartial = systemSource === "partial" || inventorySource === "partial";
@@ -494,8 +530,7 @@ export function Overview() {
     <div className="app-shell">
       <aside className="app-sidebar">
         <div className="app-brand">
-          <span className="app-brand__mark">N</span>
-          <span>NODEX</span>
+          <span>Nodex</span>
         </div>
         <nav className="app-nav" aria-label="Navigation principale">
           <button
@@ -687,13 +722,22 @@ export function Overview() {
 
         <section className="priority-grid" aria-label="Alertes par priorité">
           {alertCounts.map(({ priority, count }) => (
-            <article
-              className={`priority-card priority-card--${priority.toLowerCase()}`}
+            <button
+              aria-label={`Filtrer les alertes ${priority}`}
+              aria-pressed={selectedPriority === priority}
+              className={`priority-card priority-card--${priority.toLowerCase()}${selectedPriority === priority ? " is-active" : ""}`}
               key={priority}
+              onClick={() => {
+                setSelectedPriority((current) =>
+                  current === priority ? null : priority,
+                );
+                setAlertPage(0);
+              }}
+              type="button"
             >
               <span>{priority}</span>
               <strong>{data ? count : "—"}</strong>
-            </article>
+            </button>
           ))}
         </section>
 
@@ -705,7 +749,9 @@ export function Overview() {
             </div>
             {data?.alerts ? (
               <span className="count-pill">
-                {logAlerts.length} alerte{logAlerts.length === 1 ? "" : "s"}
+                {filteredAlerts.length} alerte
+                {filteredAlerts.length === 1 ? "" : "s"}
+                {selectedPriority ? ` · ${selectedPriority}` : ""}
               </span>
             ) : null}
           </div>
@@ -722,15 +768,17 @@ export function Overview() {
             <p className="empty-state">
               Cette version de l’API ne fournit pas encore les alertes de journald.
             </p>
-          ) : logAlerts.length === 0 ? (
+          ) : filteredAlerts.length === 0 ? (
             data.alerts_error ? null : (
               <p className="empty-state">
-                Aucune alerte détectée dans le journal de la dernière heure.
+                {selectedPriority
+                  ? `Aucune alerte ${selectedPriority} détectée dans le journal de la dernière heure.`
+                  : "Aucune alerte détectée dans le journal de la dernière heure."}
               </p>
             )
           ) : (
             <ul className="log-alert-list">
-              {logAlerts.map((alert) => (
+              {pageAlerts.map((alert) => (
                 <li
                   className={`log-alert log-alert--${alert.severity}`}
                   key={alert.id}
@@ -755,6 +803,21 @@ export function Overview() {
                   <p>
                     <strong>Recommandation :</strong> {alert.recommendation}
                   </p>
+                  {alert.agent_analysis ? (
+                    <p className="log-alert__analysis">
+                      <strong>Analyse de l’agent :</strong>{" "}
+                      {alert.agent_analysis.status === "pending" ||
+                      alert.agent_analysis.status === "running"
+                        ? "En cours…"
+                        : alert.agent_analysis.text}
+                      <span>
+                        Outils utilisés :{" "}
+                        {alert.agent_analysis.tools_used.length > 0
+                          ? alert.agent_analysis.tools_used.join(", ")
+                          : "aucun"}
+                      </span>
+                    </p>
+                  ) : null}
                   <button
                     className="action-reject"
                     type="button"
@@ -797,6 +860,29 @@ export function Overview() {
               ))}
             </ul>
           )}
+          {filteredAlerts.length > 0 ? (
+            <nav className="alert-pagination" aria-label="Pages des alertes">
+              <span>
+                {firstVisibleAlert}–{lastVisibleAlert} sur {filteredAlerts.length}
+              </span>
+              <div>
+                <button
+                  type="button"
+                  disabled={currentAlertPage === 0}
+                  onClick={() => setAlertPage(currentAlertPage - 1)}
+                >
+                  Précédent
+                </button>
+                <button
+                  type="button"
+                  disabled={currentAlertPage >= alertPageCount - 1}
+                  onClick={() => setAlertPage(currentAlertPage + 1)}
+                >
+                  Suivant
+                </button>
+              </div>
+            </nav>
+          ) : null}
           {actionError ? (
             <p className="notice notice--error" role="alert">
               {actionError}

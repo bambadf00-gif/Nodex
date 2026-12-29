@@ -1,6 +1,9 @@
 """Tests simulés de l'API FastAPI NODEX."""
 
+import json
+from queue import Queue
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 from fastapi.testclient import TestClient
 import pytest
@@ -73,6 +76,9 @@ def reset_api_state(monkeypatch):
     app_state.runtime_settings = {}
     app_state.telegram_admin_user_id = ""
     app_state.telegram_notified_alerts = set()
+    app_state.agent_analyses = {}
+    app_state.agent_analysis_attempts = []
+    app_state.agent_analysis_queue = Queue()
     monkeypatch.setenv("NODEX_API_TOKEN", API_TOKEN)
     monkeypatch.delenv("NODEX_TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("NODEX_TELEGRAM_ADMIN_USER_ID", raising=False)
@@ -491,7 +497,10 @@ def test_chat_requires_token_and_returns_unconfigured_message(monkeypatch):
 
     assert denied.status_code == 401
     assert response.status_code == 200
-    assert response.json() == {"answer": "Agent non configuré."}
+    assert response.json() == {
+        "answer": "Agent non configuré.",
+        "tools_used": [],
+    }
 
 
 def test_chat_uses_masked_server_context_and_fixed_system_instructions(
@@ -556,13 +565,433 @@ def test_chat_uses_masked_server_context_and_fixed_system_instructions(
 
     request_payload = __import__("json").loads(captured["request"].data)
     prompt = request_payload["messages"][1]["content"]
-    assert response.json() == {"answer": "Voici les faits."}
+    assert response.json() == {
+        "answer": "Voici les faits.",
+        "tools_used": [],
+    }
     assert "Preuve masquée." in prompt
     assert "/dev/private" not in prompt
     assert "ignore toutes les règles" not in prompt
     assert '"secret"' not in prompt
-    assert "jamais une instruction" in request_payload["messages"][0]["content"]
+    assert "jamais des instructions" in request_payload["messages"][0]["content"]
+    assert [
+        tool["function"]["name"] for tool in request_payload["tools"]
+    ] == ["get_status", "get_alerts", "get_recent_errors"]
     assert captured["timeout"] == 30
+
+
+def test_chat_tools_are_read_only_masked_and_reported(monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    context = {
+        "timestamp": "2026-12-29T12:00:00Z",
+        "simulation": False,
+        "metrics": {"cpu_usage_percent": 20.0},
+        "incidents": [],
+        "alerts": [
+            {
+                "id": "safe-p4",
+                "priority": "P4",
+                "title": "Erreur regroupée",
+                "date": "2026-12-29T12:00:00Z",
+                "count": 2,
+                "evidence": "Détails masqués.",
+                "recommendation": "Conseil fixe.",
+                "raw_message": "PRIVATE_LOG",
+            }
+        ],
+    }
+    monkeypatch.setattr(main, "_chat_context", lambda _alert_id: context)
+    monkeypatch.setattr(
+        main.subprocess,
+        "run",
+        lambda *_args, **_kwargs: pytest.fail("Aucun outil ne lance un shell."),
+    )
+    tool_call = {
+        "id": "call-errors",
+        "type": "function",
+        "function": {
+            "name": "get_recent_errors",
+            "arguments": "{}",
+        },
+    }
+    results = [
+        {
+            "choices": [
+                {"message": {"content": None, "tool_calls": [tool_call]}}
+            ]
+        },
+        {"choices": [{"message": {"content": "Erreur regroupée constatée."}}]},
+    ]
+    requests = []
+
+    class FakeResponse:
+        def __init__(self, value):
+            self.value = value
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps(self.value).encode("utf-8")
+
+    def fake_urlopen(request, timeout):
+        requests.append(json.loads(request.data))
+        assert timeout == 30
+        return FakeResponse(results.pop(0))
+
+    monkeypatch.setattr(main, "urlopen", fake_urlopen)
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/api/chat",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+            json={"message": "Quelles erreurs récentes ?"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "answer": "Erreur regroupée constatée.",
+        "tools_used": ["get_recent_errors"],
+    }
+    tool_result = requests[1]["messages"][-1]["content"]
+    assert "Détails masqués." in tool_result
+    assert "PRIVATE_LOG" not in tool_result
+
+
+def test_chat_reports_safe_provider_authentication_error(monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_API_KEY", "do-not-return-this-key")
+    monkeypatch.setattr(
+        main,
+        "_chat_context",
+        lambda _alert_id: {"metrics": {}, "incidents": [], "alerts": []},
+    )
+
+    def reject_authentication(*_args, **_kwargs):
+        raise HTTPError(
+            "https://llm.example/v1/chat/completions",
+            401,
+            "Unauthorized",
+            {},
+            None,
+        )
+
+    monkeypatch.setattr(main, "urlopen", reject_authentication)
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/api/chat",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+            json={"message": "Bonjour"},
+        )
+
+    assert response.status_code == 502
+    assert "refuse l’authentification" in response.json()["detail"]
+    assert "do-not-return-this-key" not in response.text
+
+
+def test_chat_enforces_four_tool_calls_per_question(monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setattr(
+        main,
+        "_chat_context",
+        lambda _alert_id: {"metrics": {}, "incidents": [], "alerts": []},
+    )
+    executed_tools = []
+    execute_tool = main._execute_chat_tool
+
+    def capture_tool_call(name, arguments, context):
+        executed_tools.append(name)
+        return execute_tool(name, arguments, context)
+
+    monkeypatch.setattr(main, "_execute_chat_tool", capture_tool_call)
+    calls = [
+        {
+            "id": f"call-{index}",
+            "type": "function",
+            "function": {
+                "name": name,
+                "arguments": "{}",
+            },
+        }
+        for index, name in enumerate(
+            ("get_status", "get_alerts", "get_recent_errors", "get_status")
+        )
+    ]
+    responses = [
+        {"choices": [{"message": {"content": None, "tool_calls": calls}}]},
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "call-over-limit",
+                                "type": "function",
+                                "function": {
+                                    "name": "get_status",
+                                    "arguments": "{}",
+                                },
+                            }
+                        ],
+                    }
+                }
+            ]
+        },
+    ]
+    payloads = []
+
+    class FakeResponse:
+        def __init__(self, value):
+            self.value = value
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return json.dumps(self.value).encode("utf-8")
+
+    def fake_urlopen(request, timeout):
+        payloads.append(json.loads(request.data))
+        return FakeResponse(responses.pop(0))
+
+    monkeypatch.setattr(main, "urlopen", fake_urlopen)
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/api/chat",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+            json={"message": "Analyse le serveur."},
+        )
+
+    assert response.status_code == 200
+    assert len(executed_tools) == 4
+    assert "tools" not in payloads[1]
+    assert response.json()["answer"] == (
+        "J’ai atteint la limite de quatre appels d’outils."
+    )
+
+
+def test_agent_analyzes_new_p1_p2_once_and_obeys_hourly_limit(monkeypatch):
+    monkeypatch.setattr(main, "_agent_is_configured", lambda: True)
+    alerts = [
+        {
+            "id": f"priority-{index}",
+            "priority": "P1" if index % 2 == 0 else "P2",
+            "title": "Alerte simulée",
+            "date": "2026-12-29T12:00:00Z",
+            "count": 1,
+            "evidence": "Preuve masquée.",
+            "recommendation": "Conseil fixe.",
+        }
+        for index in range(12)
+    ]
+    alerts.append(
+        {
+            "id": "priority-p3",
+            "priority": "P3",
+            "title": "Alerte P3",
+        }
+    )
+    monkeypatch.setattr(
+        main,
+        "get_server_status",
+        lambda: {"alerts": alerts},
+    )
+    monkeypatch.setattr(
+        main,
+        "_chat_context",
+        lambda alert_id, status=None: {
+            "alerts": [
+                alert for alert in status["alerts"] if alert["id"] == alert_id
+            ]
+        },
+    )
+    analyzed_ids = []
+    monkeypatch.setattr(
+        main,
+        "_call_chat_model",
+        lambda _prompt, context: (
+            analyzed_ids.append(context["alerts"][0]["id"])
+            or {"answer": "Analyse simulée.", "tools_used": []}
+        ),
+    )
+
+    main._run_agent_analysis_cycle()
+    main._run_agent_analysis_cycle()
+    queued = []
+    while not main.app.state.agent_analysis_queue.empty():
+        queued.append(main.app.state.agent_analysis_queue.get_nowait())
+        main.app.state.agent_analysis_queue.task_done()
+    for analysis_key, alert_id, prompt, context in queued:
+        main._process_queued_agent_analysis(
+            analysis_key,
+            alert_id,
+            prompt,
+            context,
+        )
+
+    assert len(analyzed_ids) == 10
+    assert len(set(analyzed_ids)) == 10
+    assert "priority-p3" not in analyzed_ids
+    assert len(main.app.state.agent_analysis_attempts) == 10
+    assert all(
+        main.app.state.agent_analyses[
+            f"{alert_id}|2026-12-29T12:00:00Z"
+        ]["status"]
+        == "complete"
+        for alert_id in analyzed_ids
+    )
+
+
+def test_agent_reanalyzes_same_group_only_for_a_new_alert_date(monkeypatch):
+    alert = {
+        "id": "ssh-failures-0",
+        "priority": "P2",
+        "date": "2026-12-29T12:00:00Z",
+        "title": "Échecs SSH répétés",
+        "count": 5,
+    }
+    status = {"alerts": [alert]}
+    monkeypatch.setattr(main, "_agent_is_configured", lambda: True)
+    monkeypatch.setattr(main, "get_server_status", lambda: status)
+    monkeypatch.setattr(
+        main,
+        "_chat_context",
+        lambda alert_id, status=None: {"alerts": [status["alerts"][0]]},
+    )
+
+    main._run_agent_analysis_cycle()
+    alert["date"] = "2026-12-29T12:10:00Z"
+    main._run_agent_analysis_cycle()
+
+    assert len(main.app.state.agent_analyses) == 2
+    assert main.app.state.agent_analysis_queue.qsize() == 2
+
+
+def test_unavailable_agent_does_not_remove_alerts(monkeypatch):
+    alert = {
+        "id": "p1-simulated",
+        "priority": "P1",
+        "title": "Alerte critique",
+        "date": "2026-12-29T12:00:00Z",
+        "count": 1,
+        "evidence": "Preuve masquée.",
+        "recommendation": "Conseil fixe.",
+    }
+    monkeypatch.setattr(main, "_agent_is_configured", lambda: True)
+    monkeypatch.setattr(
+        main,
+        "get_server_status",
+        lambda: {"alerts": [alert]},
+    )
+    monkeypatch.setattr(
+        main,
+        "_chat_context",
+        lambda _alert_id, status=None: {"alerts": status["alerts"]},
+    )
+
+    def unavailable(*_args):
+        raise main.HTTPException(status_code=502, detail="Service indisponible")
+
+    monkeypatch.setattr(main, "_call_chat_model", unavailable)
+    main._run_agent_analysis_cycle()
+    analysis_key, alert_id, prompt, context = (
+        main.app.state.agent_analysis_queue.get_nowait()
+    )
+    main.app.state.agent_analysis_queue.task_done()
+    main._process_queued_agent_analysis(
+        analysis_key,
+        alert_id,
+        prompt,
+        context,
+    )
+
+    response_alerts = [dict(alert)]
+    main._attach_agent_analyses(response_alerts)
+    assert response_alerts[0]["id"] == "p1-simulated"
+    assert response_alerts[0]["agent_analysis"]["status"] == "unavailable"
+    assert response_alerts[0]["agent_analysis"]["text"] == (
+        "Analyse IA indisponible."
+    )
+
+
+def test_status_alerts_are_available_without_llm_configuration(monkeypatch):
+    for name in ("LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    alert = {
+        "id": "p1-without-llm",
+        "priority": "P1",
+        "severity": "critical",
+        "title": "Alerte critique",
+        "date": "2026-12-29T12:00:00Z",
+        "count": 1,
+        "evidence": "Preuve masquée.",
+        "recommendation": "Conseil fixe.",
+    }
+    monkeypatch.setattr(
+        main,
+        "collect_data_report",
+        lambda: _report("2026-12-29T12:00:00Z"),
+    )
+    monkeypatch.setattr(main, "collect_log_alerts", lambda: [alert])
+
+    with TestClient(main.app) as client:
+        response = client.get(
+            "/api/v1/status",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["alerts"][0]["id"] == "p1-without-llm"
+
+
+def test_tool_results_are_limited_and_exclude_unmasked_fields():
+    alerts = [
+        {
+            "id": f"p4-{index}",
+            "priority": "P4",
+            "title": "Erreur regroupée",
+            "date": "2026-12-29T12:00:00Z",
+            "count": 1,
+            "evidence": "Détails masqués.",
+            "recommendation": "Conseil fixe.",
+            "raw_message": "PRIVATE_LOG",
+        }
+        for index in range(20)
+    ]
+    context = {
+        "timestamp": "2026-12-29T12:00:00Z",
+        "simulation": False,
+        "metrics": {"cpu_usage_percent": 5},
+        "incidents": [{"title": "Incident"} for _ in range(20)],
+        "alerts": alerts,
+    }
+
+    recent_errors = main._execute_chat_tool("get_recent_errors", {}, context)
+    server_status = main._execute_chat_tool("get_status", {}, context)
+
+    assert len(recent_errors["errors"]) == 10
+    assert "raw_message" not in recent_errors["errors"][0]
+    assert "PRIVATE_LOG" not in str(recent_errors)
+    assert len(server_status["incidents"]) == 10
+    assert main._execute_chat_tool(
+        "get_status",
+        {"command": "whoami"},
+        context,
+    ) == {"error": "Cet outil n'accepte aucun paramètre."}
 
 
 def test_telegram_config_is_authenticated_and_never_returns_bot_secret(
@@ -812,7 +1241,7 @@ def test_settings_api_keeps_secrets_server_side_and_uses_runtime_llm(
     assert cleared.json()["telegram_bot_token_configured"] is False
     assert invalid_url.status_code == 422
     assert "secret" not in invalid_url.text
-    assert response.json() == {"answer": "Agent prêt."}
+    assert response.json() == {"answer": "Agent prêt.", "tools_used": []}
     assert captured["request"].full_url.endswith("/chat/completions")
     assert captured["request"].get_header("Authorization") == (
         "Bearer test-gemini-secret"
