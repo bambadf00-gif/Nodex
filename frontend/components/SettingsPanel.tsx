@@ -1,17 +1,22 @@
 import { useEffect, useState, type FormEvent } from "react";
 
+type LlmProvider = "gemini" | "groq";
+
 export type ServerSettings = {
   llm_base_url: string;
+  llm_provider: LlmProvider;
+  llm_models: Record<LlmProvider, string[]>;
   llm_model: string;
   llm_api_key_configured: boolean;
   llm_api_key_count: number;
+  llm_api_key_counts: Record<LlmProvider, number>;
   telegram_bot_token_configured: boolean;
   telegram_admin_user_id: string;
   agent_configured: boolean;
 };
 
 export type RuntimeSettingsUpdate = {
-  llm_base_url: string;
+  llm_provider: LlmProvider;
   llm_model: string;
   llm_api_key?: string;
   llm_api_keys?: string[];
@@ -42,7 +47,7 @@ export function SettingsPanel({
   onConnect,
   onSave,
 }: SettingsPanelProps) {
-  const [baseUrl, setBaseUrl] = useState("");
+  const [llmProvider, setLlmProvider] = useState<LlmProvider>("gemini");
   const [model, setModel] = useState("");
   const [llmApiKeys, setLlmApiKeys] = useState("");
   const [telegramToken, setTelegramToken] = useState("");
@@ -52,15 +57,30 @@ export function SettingsPanel({
 
   useEffect(() => {
     if (!settings) return;
-    setBaseUrl(settings.llm_base_url);
+    setLlmProvider(settings.llm_provider);
     setModel(settings.llm_model);
     setAdminUserId(settings.telegram_admin_user_id);
   }, [settings]);
 
+  const modelOptions = settings?.llm_models[llmProvider] ?? [];
+  const visibleModelOptions =
+    model && !modelOptions.includes(model)
+      ? [model, ...modelOptions]
+      : modelOptions;
+  const apiKeyCount = settings?.llm_api_key_counts[llmProvider] ?? 0;
+
+  function changeProvider(value: string) {
+    if (value !== "gemini" && value !== "groq") return;
+    setLlmProvider(value);
+    setModel(settings?.llm_models[value][0] ?? "");
+    setLlmApiKeys("");
+    setClearLlmApiKey(false);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const saved = await onSave({
-      llm_base_url: baseUrl.trim(),
+      llm_provider: llmProvider,
       llm_model: model.trim(),
       llm_api_keys:
         llmApiKeys.trim().length > 0
@@ -141,36 +161,46 @@ export function SettingsPanel({
             <div>
               <h3 id="llm-settings-heading">Agent IA</h3>
               <p>
-                Compatible OpenAI, dont Gemini.{" "}
+                Choisis le fournisseur et un modèle compatible. L’URL est
+                configurée automatiquement.{" "}
                 {settings?.agent_configured
                   ? "L’agent est configuré."
-                  : "Renseigne l’endpoint, le modèle et la clé."}
+                  : "Ajoute une clé API pour le fournisseur choisi."}
               </p>
             </div>
           </div>
           <div className="settings-fields">
             <label className="token-field">
-              <span>URL de base</span>
-              <input
-                type="url"
-                value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
-                placeholder="https://generativelanguage.googleapis.com/v1beta/openai"
-              />
+              <span>Fournisseur</span>
+              <select
+                value={llmProvider}
+                onChange={(event) => changeProvider(event.target.value)}
+              >
+                <option value="gemini">Google Gemini</option>
+                <option value="groq">Groq</option>
+              </select>
             </label>
             <label className="token-field">
-              <span>Modèle</span>
-              <input
+              <span>Modèle{" "}
+                {modelOptions.length === 0 ? "(charge la configuration)" : ""}
+              </span>
+              <select
                 value={model}
                 onChange={(event) => setModel(event.target.value)}
-                placeholder="gemini-2.5-flash"
-              />
+                disabled={visibleModelOptions.length === 0}
+              >
+                {visibleModelOptions.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="token-field settings-fields__wide">
               <span>
-                Clés API LLM (une par ligne){" "}
-                {settings?.llm_api_key_configured
-                  ? `(${settings.llm_api_key_count} enregistrée${settings.llm_api_key_count === 1 ? "" : "s"})`
+                Clés API {llmProvider === "gemini" ? "Gemini" : "Groq"} (une par ligne){" "}
+                {apiKeyCount > 0
+                  ? `(${apiKeyCount} enregistrée${apiKeyCount === 1 ? "" : "s"})`
                   : ""}
               </span>
               <textarea
@@ -182,18 +212,18 @@ export function SettingsPanel({
                 }}
                 autoComplete="new-password"
                 placeholder={
-                  settings?.llm_api_key_configured
+                  apiKeyCount > 0
                     ? "Laisser vide pour conserver les clés; saisir une clé par ligne pour les remplacer"
-                    : "Saisis une clé API par ligne"
+                    : `Saisis une clé API ${llmProvider === "gemini" ? "Gemini" : "Groq"} par ligne`
                 }
               />
             </label>
             <p className="settings-fields__wide">
-              Jusqu’à 10 clés pour le même endpoint et le même modèle. NODEX
-              essaie la suivante si le fournisseur refuse la clé ou signale
-              une limite/quota atteint.
+              Jusqu’à 10 clés pour ce fournisseur. NODEX essaie la suivante
+              si la clé est refusée ou si sa limite/quota est atteint. Les clés
+              de Gemini et Groq sont conservées séparément.
             </p>
-            {settings?.llm_api_key_configured ? (
+            {apiKeyCount > 0 ? (
               <label className="settings-clear">
                 <input
                   type="checkbox"

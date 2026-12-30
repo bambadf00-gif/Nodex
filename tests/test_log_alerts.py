@@ -44,12 +44,25 @@ def test_repeated_ssh_failures_and_success_from_same_source_are_alerted():
     assert [alert["priority"] for alert in alerts] == ["P1", "P2"]
     assert critical["title"] == "Connexion SSH après des échecs"
     assert critical["count"] == 1
+    assert critical["agent_context"] == {
+        "source_ip": "203.0.113.8",
+        "failed_attempts": [
+            {
+                "timestamp": (NOW - timedelta(seconds=seconds_ago)).isoformat(),
+                "username": "admin",
+            }
+            for seconds_ago in (540, 480, 420, 360, 300)
+        ],
+        "successful_logins": [
+            {
+                "timestamp": (NOW - timedelta(seconds=240)).isoformat(),
+                "username": "admin",
+            }
+        ],
+    }
     assert repeated["title"] == "Échecs SSH répétés"
     assert repeated["count"] == 5
-    assert all(
-        "203.0.113.8" not in json.dumps(alert, ensure_ascii=False)
-        for alert in alerts
-    )
+    assert "Failed password" not in json.dumps(alerts, ensure_ascii=False)
     assert all(alert["recommendation"] for alert in alerts)
 
 

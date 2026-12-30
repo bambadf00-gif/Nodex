@@ -12,6 +12,7 @@ type AssistantProps = {
   alertId: string | null;
   alertTitle?: string;
   onClose: () => void;
+  onActionCompleted: () => void;
 };
 
 function isChatResponse(
@@ -69,6 +70,7 @@ export function Assistant({
   alertId,
   alertTitle,
   onClose,
+  onActionCompleted,
 }: AssistantProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -141,6 +143,9 @@ export function Assistant({
           toolsUsed: body.tools_used ?? [],
         },
       ]);
+      if (body.tools_used?.includes("approval_command")) {
+        onActionCompleted();
+      }
     } catch (sendError) {
       setError(
         sendError instanceof Error
@@ -192,8 +197,20 @@ export function Assistant({
       <div className="chat-panel__messages" aria-live="polite">
         {messages.length === 0 ? (
           <p className="chat-panel__intro">
-            Pose une question sur l’état du serveur. L’agent reste en lecture
-            seule. Les 10 derniers échanges sont conservés localement et peuvent
+            Pose une question sur l’état du serveur. Les actions ne sont
+            exécutées qu’après une confirmation explicite.
+            {alertId ? (
+              <>
+                {" Pour confirmer une proposition SSH ici, utilise "}
+                <code>/confirmer-session</code>,{" "}
+                <code>/confirmer-blocage-ip</code> ou{" "}
+                <code>/confirmer-mot-de-passe</code>. Tu peux aussi écrire
+                exactement « termine cette session SSH », « bloque cette IP
+                pendant 2 minutes » ou « verrouille le mot de passe de ce
+                compte ».
+              </>
+            ) : null}
+            {" "}Les 10 derniers échanges sont conservés localement et peuvent
             être effacés ici ou avec /oublier sur Telegram.
           </p>
         ) : null}

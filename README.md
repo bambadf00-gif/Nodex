@@ -88,10 +88,11 @@ Modules développés
 - NODEX Incident Analysis : transforme les événements du Data Engine en
   incidents suivis, applique des règles déterministes et utilise l'historique
   fourni par l'appelant sans base de données ni intelligence artificielle.
-- NODEX Backend : une API FastAPI en lecture seule rassemble le rapport du Data
-  Engine et l'analyse des incidents sur l'hôte où elle tourne. L'historique
-  nécessaire aux mesures consécutives est conservé en mémoire pendant le
-  processus.
+- NODEX Backend : une API FastAPI rassemble le rapport du Data Engine, analyse
+  les alertes SSH et expose des actions prédéfinies après approbation
+  explicite. Le helper Linux root est requis pour terminer une session SSH,
+  bloquer temporairement une IP ou verrouiller un mot de passe; aucune commande
+  libre n'est acceptée.
 
 État du Software Inventory
 
@@ -130,7 +131,7 @@ Technologies utilisées
 - Python 3 et psutil pour les informations système.
 - systemctl pour lire l'état des services systemd.
 - Pytest pour les tests automatisés.
-- FastAPI et Uvicorn pour l'API backend en lecture seule.
+- FastAPI et Uvicorn pour l'API backend et ses actions approuvables.
 - Le MCP consomme le rapport du backend et refuse les réponses signalées comme
   simulées. L'appel réel attend l'accessibilité réseau de l'API Ubuntu et la
   configuration des variables protégées du Gateway.

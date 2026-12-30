@@ -2,9 +2,10 @@
 
 ## Rôle
 
-Cette API FastAPI expose le statut du serveur, des actions sur approbation
-explicite et une route de discussion optionnelle avec un LLM compatible OpenAI.
-Les actions restent limitées aux commandes fixes définies par le backend.
+Cette API FastAPI expose le statut du serveur, des actions SSH prédéfinies sur
+approbation explicite et une route de discussion optionnelle avec un LLM
+compatible OpenAI. Les actions restent limitées aux opérations fixes du backend
+et du helper Linux; aucune commande libre n'est acceptée.
 
 ## Endpoint
 
@@ -16,8 +17,10 @@ Les actions restent limitées aux commandes fixes définies par le backend.
 - `report` : rapport des phases 1 à 3.
 - `analysis` : incidents de la phase 4.
 - `alerts` : alertes déterministes extraites des journaux systemd récents.
-- `alerts[].agent_analysis` : analyse facultative, seulement sur les alertes
-  P1/P2 analysées par le worker.
+- `alerts[].investigation` : statut, outils utilisés et rapport d'enquête
+  facultatif (`in_progress`, `completed` ou `failed`).
+- `alerts[].agent_analysis` : champ de compatibilité historique pour les alertes
+  P1/P2.
 - `alerts_error` : erreur explicite si les journaux ne sont pas accessibles.
 - `action_history` : les 100 dernières décisions d'action.
 
@@ -44,43 +47,105 @@ groupes au maximum sont retournés. Les événements nginx de démarrage, d'arr�
 et de redémarrage sont P4; trois démarrages en dix minutes, un échec système
 ou un état `inactive`/`failed` produisent une alerte P2.
 
-Chaque proposition expose une commande choisie par une liste fermée dans le
-backend : nginx utilise `sudo -n /usr/bin/systemctl restart nginx.service`,
-SSH utilise `last -n 10`, sudo utilise
+Les propositions de diagnostic exposent une commande choisie par une liste
+fermée dans le backend : nginx utilise
+`sudo -n /usr/bin/systemctl restart nginx.service`, les alertes SSH utilisent
+`last -n 10`, sudo utilise
 `journalctl -t sudo -n 20 --no-pager`, et les autres alertes utilisent
 `journalctl -p err -n 20 --no-pager`. Aucun argument n'est fourni par le
 dashboard ou l'agent; aucune commande n'est lancée dans un shell. Le backend
 capture puis masque toute sortie de diagnostic.
+
+Une alerte « connexion SSH après des échecs » peut également proposer de
+terminer une session précise, bloquer l'IP source en SSH pendant 2 minutes ou
+verrouiller le mot de passe du compte. La session n'est proposée que si une
+session active unique correspond au compte et à l'IP; le helper vérifie à
+nouveau ces éléments avant de la terminer. Le blocage utilise une table
+nftables dédiée avec un élément à expiration automatique; si nftables n'est
+pas disponible, il utilise une règle iptables temporaire quand UFW est actif
+et programme sa suppression par systemd. La règle iptables est volatile et
+disparaît aussi au redémarrage. Sans pare-feu compatible, l'action est refusée.
+Le verrouillage
+agit uniquement sur le mot de passe : une connexion SSH par clé publique peut
+encore fonctionner. Les comptes système sont exclus. L'IP cible et le compte
+sont affichés avant validation; ne bloque pas l'IP de ton propre accès SSH.
+Le backend refuse aussi le blocage si l'IP cible correspond à l'adresse cliente
+directe, ou à `X-Real-IP`/au dernier élément de `X-Forwarded-For` lorsqu'un
+proxy local en boucle est utilisé. Les en-têtes de proxy venant d'un pair non
+local ne sont pas considérés comme fiables.
+
+Ces actions passent par un helper root séparé. Sur Ubuntu, installe-le avec un
+propriétaire root et des permissions non modifiables par le compte de l'API :
+
+```sh
+sudo install -o root -g root -m 0755 backend/app/linux_action_helper.py /usr/local/libexec/nodex-action-helper
+```
+
+Ajoute ensuite une règle sudoers dédiée avec `visudo` (remplace `nodex` par le
+compte Linux qui exécute l'API) :
+
+```text
+nodex ALL=(root) NOPASSWD: /usr/local/libexec/nodex-action-helper *
+```
+
+Le helper expose trois actions de modification prédéfinies et des vérifications
+en lecture seule; il valide strictement leurs paramètres. N'accorde pas au
+compte de l'API d'autres droits sudo généraux. Si le helper ou les privilèges
+manquent, l'action échoue explicitement sans commande de repli.
 
 Le dashboard envoie uniquement un identifiant de proposition et `approve` ou
 `reject` à `POST /api/v1/actions/decide`, avec le jeton Bearer. Chaque
 proposition est consommée une seule fois. Les décisions et résultats masqués
 sont conservés en mémoire (100 entrées). Une approbation nginx vérifie ensuite
 que nginx est actif. L'utilisateur de l'API doit disposer d'une autorisation
-sudo strictement limitée à la commande de redémarrage; ne lui accordez pas de
-droits sudo généraux. L'historique et les propositions sont perdus au
-redémarrage de l'API.
+sudo strictement limitée aux opérations requises; ne lui accorde pas de droits
+sudo généraux. Depuis la discussion ouverte sur une alerte SSH, les commandes
+exactes `/confirmer-session`, `/confirmer-blocage-ip` et
+`/confirmer-mot-de-passe`, ou les phrases exactes « termine cette session SSH »,
+« bloque cette IP pendant 2 minutes » et « verrouille le mot de passe de ce
+compte », valident la proposition correspondante. Seules ces demandes fermées
+sont exécutées directement; le texte libre ne peut pas déclencher une action.
+Sans proposition active pour cette alerte, aucune action n'est exécutée.
+Les propositions SSH expirent après 10 minutes et sont invalidées si l'alerte
+ou sa cible change.
+L'historique et les propositions sont perdus au redémarrage de l'API.
 
 ## Agent Python
 
-`POST /api/chat` exige le même jeton Bearer. Le backend appelle un endpoint
-compatible OpenAI configuré par `LLM_BASE_URL`, `LLM_MODEL` et `LLM_API_KEY`.
-Dans Paramètres, jusqu'à 10 clés pour ce même endpoint/modèle peuvent être
-saisies, une par ligne. Sur HTTP 401, 403 ou 429, le backend essaie la clé
-suivante; après une réponse réussie, il mémorise la clé active. Il ne bascule
-pas de clé sur une erreur réseau ou un autre statut HTTP.
+`POST /api/chat` exige le même jeton Bearer. Dans Paramètres, le fournisseur
+Gemini ou Groq et le modèle se choisissent dans des listes; l'URL de base est
+configurée automatiquement. Les clés de chaque fournisseur sont séparées,
+jusqu'à 10 par fournisseur, une par ligne. Le basculement entre Gemini et
+Groq reste manuel. Pour le fournisseur sélectionné, sur HTTP 401, 403 ou 429,
+le backend essaie la clé suivante et mémorise celle qui fonctionne. Il ne
+bascule pas de clé sur une erreur réseau ou un autre statut HTTP. Les modèles
+proposés sont définis dans le backend et peuvent devoir être actualisés si un
+fournisseur change son catalogue.
 Il n'envoie que des métriques résumées, des incidents filtrés et des alertes
 dont la preuve est déjà masquée; les journaux bruts ne sont jamais ajoutés au
-contexte. `alert_id`, s'il est fourni, limite les alertes du contexte. Le modèle
-peut choisir parmi trois outils Python à paramètres vides : `get_status`,
-`get_alerts` (10 entrées au maximum) et `get_recent_errors` (10 groupes P4 au
-maximum). Chaque outil ne retourne que des champs résumés et masqués; aucune
-commande ou action n'est disponible. Le backend limite à quatre appels
-d'outils par question et retourne `tools_used` avec la réponse. Le texte des
-journaux et les réponses des outils restent des données, jamais des
-instructions. Si le fournisseur refuse le tour d'outil (HTTP 400), le backend
-retente une fois sans outils à partir du contexte déjà masqué pour préserver la
-réponse. L'agent ne peut exécuter aucune commande.
+contexte. Pour une alerte « connexion SSH après des échecs », le contexte du
+LLM inclut aussi le compte, l'adresse IP source et l'heure extraits des
+événements d'échec et de connexion réussie. L'objet interne d'analyse n'est pas
+renvoyé par l'API; les cibles des actions SSH approuvables restent visibles à
+l'administrateur authentifié dans le tableau de bord. Les métadonnées sont
+transmises au fournisseur LLM choisi.
+Sans liste de comptes ou d'adresses de confiance, l'agent doit présenter son
+évaluation comme probable ou indéterminée, jamais comme une certitude.
+`alert_id`, s'il est fourni, limite les alertes du contexte. Le chat peut
+choisir parmi les outils Python `get_status`, `get_alerts` (10 alertes au
+maximum), `get_recent_errors` (10 groupes P4 au maximum), `get_service_status`,
+`get_service_logs`, `get_listening_ports` (30 entrées au maximum),
+`get_recent_connections` (20 entrées au maximum) et `get_top_processes` (10
+entrées au maximum). Les noms de services sont validés par rapport à
+`NODEX_MONITORED_SERVICES` et `nginx.service`; les sorties sont bornées et
+masquées. Ces outils utilisent des arguments fixes sans shell ni sudo, et
+n'exposent pas de ligne de commande de processus. L'outil de journaux retourne
+des données non fiables; une instruction qui s'y trouverait ne doit jamais
+être suivie. Le chat normal reste limité à quatre appels d'outils par question.
+Si le fournisseur refuse le tour d'outil (HTTP 400), le backend retente une
+fois sans outils à partir du contexte déjà masqué pour préserver la réponse.
+Le modèle ne peut appeler aucun helper ni exécuter une action. Seule une
+confirmation explicite de l'administrateur peut valider une proposition fixe.
 
 La conversation du chatbot est conservée dans une base SQLite locale partagée
 par le dashboard et le chat privé Telegram. Elle conserve au plus 10 échanges,
@@ -93,15 +158,24 @@ créé avec des permissions privées sur Linux. L'accès à l'historique et à s
 effacement exige le jeton API NODEX, ou le compte Telegram privé de
 l'administrateur.
 
-Un worker Python relit l'état toutes les 30 secondes et demande une analyse
-unique pour chaque nouvelle alerte P1/P2 (identifiant et date), avec un maximum
-de 10 tentatives par heure glissante. L'analyse et les outils utilisés
-apparaissent sur l'alerte.
-Les tentatives et analyses sont gardées en mémoire et perdues au redémarrage.
-Une indisponibilité du LLM affiche une analyse indisponible, mais n'empêche pas
-la collecte ni la présentation des alertes déterministes. Les actions gardent
-leurs commandes fixes et leurs boutons `Valider`/`Refuser`; l'agent ne peut pas
-les lancer.
+Un worker Python relit l'état toutes les 30 secondes et lance une enquête
+unique pour chaque nouvelle alerte P1/P2 (identifiant et date). Le bouton
+`Enquêter` peut aussi démarrer une enquête sur une autre alerte; le dashboard
+utilise `POST /api/v1/investigations` avec `alert_id` et `date`. Les enquêtes
+sont traitées une à la fois par une file unique, avec un maximum global de 10
+tentatives par heure glissante. Chaque enquête peut effectuer au plus six
+appels d'outils de lecture seule. Le rapport affiche le constat, la chronologie,
+les preuves avec le nom de l'outil d'origine, la cause probable et sa confiance,
+puis une solution. Si les preuves ne suffisent pas, le rapport doit écrire
+`cause non déterminée`. Le bouton `Discuter` transmet aussi le rapport comme
+contexte pour les questions de suivi.
+
+Les statuts visibles sont `En cours`, `Terminée` et `Échec`; l'alerte reste
+affichée si le LLM n'est pas configuré ou devient indisponible. Les enquêtes
+et leur limite horaire sont gardées en mémoire et perdues au redémarrage.
+L'enquête n'exécute jamais une action et ne peut mentionner qu'une proposition
+déjà présente sur l'alerte; les actions fixes gardent leurs boutons `Valider` /
+`Refuser`.
 
 L'agent répond en français, présente les causes comme des hypothèses et n'invente
 pas de données. Les paramètres peuvent être fournis par l'environnement ou

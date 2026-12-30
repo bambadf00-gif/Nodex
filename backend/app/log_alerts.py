@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+import ipaddress
 import json
 import re
 import subprocess
@@ -15,8 +16,9 @@ JOURNAL_TIMEOUT_SECONDS = 10
 MAX_OTHER_ERROR_GROUPS = 10
 
 _SSH_FAILED = re.compile(
-    r"\bFailed\s+(?:password|publickey|keyboard-interactive(?:/pam)?)"
-    r"\s+for\s+(?:invalid user\s+)?\S+\s+from\s+(?P<source>\S+)",
+    r"\bFailed\s+(?P<method>password|publickey|keyboard-interactive(?:/pam)?)"
+    r"\s+for\s+(?:invalid user\s+)?(?P<user>\S+)"
+    r"\s+from\s+(?P<source>\S+)",
     re.IGNORECASE,
 )
 _SSH_UNKNOWN_USER = re.compile(
@@ -24,7 +26,8 @@ _SSH_UNKNOWN_USER = re.compile(
     re.IGNORECASE,
 )
 _SSH_ACCEPTED = re.compile(
-    r"\bAccepted\s+\S+\s+for\s+\S+\s+from\s+(?P<source>\S+)",
+    r"\bAccepted\s+(?P<method>\S+)\s+for\s+(?P<user>\S+)"
+    r"\s+from\s+(?P<source>\S+)",
     re.IGNORECASE,
 )
 _SSH_PAM_FAILURE = re.compile(
@@ -102,6 +105,8 @@ def analyze_journal_entries(entries, now=None):
 
     ssh_failures = defaultdict(list)
     ssh_successes = defaultdict(list)
+    ssh_failure_details = defaultdict(list)
+    ssh_success_details = defaultdict(list)
     unknown_users = defaultdict(list)
     sudo_failures = []
     failed_services = defaultdict(list)
@@ -133,15 +138,25 @@ def analyze_journal_entries(entries, now=None):
         if is_ssh:
             failure = _SSH_FAILED.search(message)
             if failure:
-                ssh_failures[_normalize_source(failure.group("source"))].append(
-                    timestamp
+                source = _normalize_source(failure.group("source"))
+                ssh_failures[source].append(timestamp)
+                ssh_failure_details[source].append(
+                    {
+                        "timestamp": timestamp.isoformat(),
+                        "username": _safe_ssh_identity(failure.group("user")),
+                    }
                 )
             elif _SSH_PAM_FAILURE.search(message):
                 remote = _REMOTE_HOST.search(message)
                 if remote and remote.group("source") not in ("", "localhost"):
-                    ssh_failures[
-                        _normalize_source(remote.group("source"))
-                    ].append(timestamp)
+                    source = _normalize_source(remote.group("source"))
+                    ssh_failures[source].append(timestamp)
+                    ssh_failure_details[source].append(
+                        {
+                            "timestamp": timestamp.isoformat(),
+                            "username": None,
+                        }
+                    )
 
             unknown_user = _SSH_UNKNOWN_USER.search(message)
             if unknown_user:
@@ -153,9 +168,14 @@ def analyze_journal_entries(entries, now=None):
 
             accepted = _SSH_ACCEPTED.search(message)
             if accepted:
-                ssh_successes[
-                    _normalize_source(accepted.group("source"))
-                ].append(timestamp)
+                source = _normalize_source(accepted.group("source"))
+                ssh_successes[source].append(timestamp)
+                ssh_success_details[source].append(
+                    {
+                        "timestamp": timestamp.isoformat(),
+                        "username": _safe_ssh_identity(accepted.group("user")),
+                    }
+                )
 
         if is_sudo and _SUDO_FAILURE.search(message):
             sudo_failures.append(timestamp)
@@ -217,19 +237,34 @@ def analyze_journal_entries(entries, now=None):
             >= SSH_FAILURE_THRESHOLD
         ]
         if successful_after_failures:
-            alerts.append(
-                _alert(
-                    f"ssh-success-after-failures-{index}",
-                    "Connexion SSH après des échecs",
-                    "critical",
-                    max(successful_after_failures),
-                    len(successful_after_failures),
-                    "Connexion réussie après plusieurs échecs depuis [source masquée].",
-                    "Vérifier immédiatement la session et révoquer tout accès compromis.",
-                    "ssh_success_after_failures",
-                    "ssh_diagnostics",
-                )
+            alert = _alert(
+                f"ssh-success-after-failures-{index}",
+                "Connexion SSH après des échecs",
+                "critical",
+                max(successful_after_failures),
+                len(successful_after_failures),
+                "Connexion réussie après plusieurs échecs depuis [source masquée].",
+                "Vérifier immédiatement la session et révoquer tout accès compromis.",
+                "ssh_success_after_failures",
+                "ssh_response",
             )
+            alert["agent_context"] = {
+                "source_ip": _validated_ip(source),
+                "failed_attempts": sorted(
+                    ssh_failure_details[source],
+                    key=lambda item: item["timestamp"],
+                )[-20:],
+                "successful_logins": sorted(
+                    (
+                        detail
+                        for detail in ssh_success_details[source]
+                        if datetime.fromisoformat(detail["timestamp"])
+                        in successful_after_failures
+                    ),
+                    key=lambda item: item["timestamp"],
+                )[-10:],
+            }
+            alerts.append(alert)
 
     for index, ((_, _), timestamps) in enumerate(sorted(unknown_users.items())):
         alerts.append(
@@ -380,6 +415,21 @@ def _entry_timestamp(entry):
 
 def _normalize_source(source):
     return source.strip().strip("[]").rstrip(".,;").casefold()
+
+
+def _safe_ssh_identity(value):
+    cleaned = "".join(
+        character for character in value[:128]
+        if character.isprintable()
+    )
+    return cleaned or None
+
+
+def _validated_ip(source):
+    try:
+        return str(ipaddress.ip_address(source))
+    except ValueError:
+        return None
 
 
 def _largest_recent_window(timestamps, threshold=SSH_FAILURE_THRESHOLD):

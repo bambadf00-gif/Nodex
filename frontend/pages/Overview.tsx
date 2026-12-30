@@ -30,6 +30,23 @@ type AgentAnalysis = {
   tools_used: string[];
 };
 
+type Investigation = {
+  status: "in_progress" | "completed" | "failed";
+  report: string;
+  tools_used: string[];
+};
+
+type SshActionProposal = {
+  proposal_id: string;
+  action_type:
+    | "ssh_terminate_session"
+    | "ssh_block_ip"
+    | "ssh_lock_password";
+  label: string;
+  target: string;
+  warning?: string;
+};
+
 type LogAlert = {
   id: string;
   title: string;
@@ -40,10 +57,13 @@ type LogAlert = {
   evidence: string;
   recommendation: string;
   agent_analysis?: AgentAnalysis;
+  investigation?: Investigation;
   action?: {
     proposal_id: string;
     command: string;
   };
+  ssh_actions?: SshActionProposal[];
+  ssh_action_unavailable?: string[];
 };
 
 type AlertPriority = "P1" | "P2" | "P3" | "P4";
@@ -115,6 +135,16 @@ function isLogAlert(value: unknown): value is LogAlert {
         value.agent_analysis.tools_used.every(
           (tool) => typeof tool === "string",
         ))) &&
+    (value.investigation === undefined ||
+      (isRecord(value.investigation) &&
+        (value.investigation.status === "in_progress" ||
+          value.investigation.status === "completed" ||
+          value.investigation.status === "failed") &&
+        typeof value.investigation.report === "string" &&
+        Array.isArray(value.investigation.tools_used) &&
+        value.investigation.tools_used.every(
+          (tool) => typeof tool === "string",
+        ))) &&
     (value.priority === undefined ||
       value.priority === "P1" ||
       value.priority === "P2" ||
@@ -123,7 +153,26 @@ function isLogAlert(value: unknown): value is LogAlert {
     (value.action === undefined ||
       (isRecord(value.action) &&
         typeof value.action.proposal_id === "string" &&
-        typeof value.action.command === "string"))
+        typeof value.action.command === "string")) &&
+    (value.ssh_actions === undefined ||
+      (Array.isArray(value.ssh_actions) &&
+        value.ssh_actions.every(
+          (action) =>
+            isRecord(action) &&
+            typeof action.proposal_id === "string" &&
+            (action.action_type === "ssh_terminate_session" ||
+              action.action_type === "ssh_block_ip" ||
+              action.action_type === "ssh_lock_password") &&
+            typeof action.label === "string" &&
+            typeof action.target === "string" &&
+            (action.warning === undefined ||
+              typeof action.warning === "string"),
+        ))) &&
+    (value.ssh_action_unavailable === undefined ||
+      (Array.isArray(value.ssh_action_unavailable) &&
+        value.ssh_action_unavailable.every(
+          (message) => typeof message === "string",
+        )))
   );
 }
 
@@ -131,9 +180,18 @@ function isServerSettings(value: unknown): value is ServerSettings {
   return (
     isRecord(value) &&
     typeof value.llm_base_url === "string" &&
+    (value.llm_provider === "gemini" || value.llm_provider === "groq") &&
+    isRecord(value.llm_models) &&
+    Array.isArray(value.llm_models.gemini) &&
+    value.llm_models.gemini.every((model) => typeof model === "string") &&
+    Array.isArray(value.llm_models.groq) &&
+    value.llm_models.groq.every((model) => typeof model === "string") &&
     typeof value.llm_model === "string" &&
     typeof value.llm_api_key_configured === "boolean" &&
     typeof value.llm_api_key_count === "number" &&
+    isRecord(value.llm_api_key_counts) &&
+    typeof value.llm_api_key_counts.gemini === "number" &&
+    typeof value.llm_api_key_counts.groq === "number" &&
     typeof value.telegram_bot_token_configured === "boolean" &&
     typeof value.telegram_admin_user_id === "string" &&
     typeof value.agent_configured === "boolean"
@@ -251,6 +309,13 @@ export function Overview() {
   >(null);
   const [actionError, setActionError] = useState("");
   const [actionNotice, setActionNotice] = useState("");
+  const [investigationBusyAlertId, setInvestigationBusyAlertId] = useState<
+    string | null
+  >(null);
+  const [investigationError, setInvestigationError] = useState<{
+    alertId: string;
+    message: string;
+  } | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatAlertId, setChatAlertId] = useState<string | null>(null);
   const [selectedPriority, setSelectedPriority] =
@@ -372,11 +437,79 @@ export function Overview() {
     await refreshStatus(bearerToken);
   }
 
+  async function startInvestigation(alert: LogAlert) {
+    if (!token.trim() || investigationBusyAlertId) return;
+
+    setInvestigationBusyAlertId(alert.id);
+    setInvestigationError(null);
+    try {
+      const response = await fetch("/api/v1/investigations", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token.trim()}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ alert_id: alert.id, date: alert.date }),
+      });
+      const body: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(
+          errorText(
+            response.status,
+            isRecord(body) ? body.detail : undefined,
+          ),
+        );
+      }
+      if (
+        !isRecord(body) ||
+        !isRecord(body.investigation) ||
+        (body.investigation.status !== "in_progress" &&
+          body.investigation.status !== "completed" &&
+          body.investigation.status !== "failed") ||
+        typeof body.investigation.report !== "string" ||
+        !Array.isArray(body.investigation.tools_used) ||
+        !body.investigation.tools_used.every(
+          (tool) => typeof tool === "string",
+        )
+      ) {
+        throw new Error("La réponse de l’API ne contient pas l’enquête attendue.");
+      }
+      const investigation: Investigation = {
+        status: body.investigation.status,
+        report: body.investigation.report,
+        tools_used: body.investigation.tools_used,
+      };
+      setData((current) =>
+        current
+          ? {
+              ...current,
+              alerts: current.alerts?.map((item) =>
+                item.id === alert.id && item.date === alert.date
+                  ? { ...item, investigation }
+                  : item,
+              ),
+            }
+          : current,
+      );
+    } catch (requestError) {
+      setInvestigationError({
+        alertId: alert.id,
+        message:
+          requestError instanceof Error
+            ? requestError.message
+            : "Impossible de démarrer l’enquête.",
+      });
+    } finally {
+      setInvestigationBusyAlertId(null);
+    }
+  }
+
   async function decideAction(
     alert: LogAlert,
     decision: "approve" | "reject",
+    requestedProposalId?: string,
   ) {
-    const proposalId = alert.action?.proposal_id;
+    const proposalId = requestedProposalId ?? alert.action?.proposal_id;
     if (!proposalId || !token.trim() || requestInFlight.current) return;
 
     requestInFlight.current = true;
@@ -420,9 +553,24 @@ export function Overview() {
         current
           ? {
               ...current,
-              alerts: current.alerts?.filter(
-                (item) => item.action?.proposal_id !== proposalId,
-              ),
+              alerts: current.alerts?.flatMap((item) => {
+                if (item.action?.proposal_id === proposalId) return [];
+                if (
+                  !item.ssh_actions?.some(
+                    (action) => action.proposal_id === proposalId,
+                  )
+                ) {
+                  return [item];
+                }
+                return [
+                  {
+                    ...item,
+                    ssh_actions: item.ssh_actions.filter(
+                      (action) => action.proposal_id !== proposalId,
+                    ),
+                  },
+                ];
+              }),
               action_history: actionHistory,
             }
           : current,
@@ -836,19 +984,48 @@ export function Overview() {
                   <p>
                     <strong>Recommandation :</strong> {alert.recommendation}
                   </p>
-                  {alert.agent_analysis ? (
-                    <p className="log-alert__analysis">
-                      <strong>Analyse de l’agent :</strong>{" "}
-                      {alert.agent_analysis.status === "pending" ||
-                      alert.agent_analysis.status === "running"
-                        ? "En cours…"
-                        : alert.agent_analysis.text}
+                  {alert.investigation ? (
+                    <section className="log-alert__analysis">
+                      <strong>
+                        Enquête :{" "}
+                        {alert.investigation.status === "in_progress"
+                          ? "En cours"
+                          : alert.investigation.status === "completed"
+                            ? "Terminée"
+                            : "Échec"}
+                      </strong>
                       <span>
                         Outils utilisés :{" "}
-                        {alert.agent_analysis.tools_used.length > 0
-                          ? alert.agent_analysis.tools_used.join(", ")
+                        {alert.investigation.tools_used.length > 0
+                          ? alert.investigation.tools_used.join(", ")
                           : "aucun"}
                       </span>
+                      {alert.investigation.report ? (
+                        <pre className="log-alert__investigation-report">
+                          {alert.investigation.report}
+                        </pre>
+                      ) : null}
+                    </section>
+                  ) : null}
+                  <button
+                    className="action-reject"
+                    type="button"
+                    disabled={
+                      investigationBusyAlertId !== null ||
+                      alert.investigation?.status === "in_progress" ||
+                      alert.investigation?.status === "completed"
+                    }
+                    onClick={() => void startInvestigation(alert)}
+                  >
+                    {investigationBusyAlertId === alert.id
+                      ? "En cours…"
+                      : alert.investigation?.status === "failed"
+                        ? "Réessayer l’enquête"
+                        : "Enquêter"}
+                  </button>
+                  {investigationError?.alertId === alert.id ? (
+                    <p className="notice notice--error" role="alert">
+                      {investigationError.message}
                     </p>
                   ) : null}
                   <button
@@ -889,6 +1066,53 @@ export function Overview() {
                       </div>
                     </div>
                   ) : null}
+                  {alert.ssh_actions?.map((action) => (
+                    <div className="action-proposal" key={action.proposal_id}>
+                      <p className="action-proposal__command">
+                        <strong>{action.label} :</strong> {action.target}
+                      </p>
+                      {action.warning ? (
+                        <p className="notice">{action.warning}</p>
+                      ) : null}
+                      <div className="action-proposal__buttons">
+                        <button
+                          className="action-approve"
+                          type="button"
+                          disabled={loading}
+                          onClick={() =>
+                            void decideAction(
+                              alert,
+                              "approve",
+                              action.proposal_id,
+                            )
+                          }
+                        >
+                          {actionBusyProposalId === action.proposal_id
+                            ? "Traitement…"
+                            : "Valider"}
+                        </button>
+                        <button
+                          className="action-reject"
+                          type="button"
+                          disabled={loading}
+                          onClick={() =>
+                            void decideAction(
+                              alert,
+                              "reject",
+                              action.proposal_id,
+                            )
+                          }
+                        >
+                          Refuser
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {alert.ssh_action_unavailable?.map((message) => (
+                    <p className="notice" key={message}>
+                      Action non disponible : {message}
+                    </p>
+                  ))}
                 </li>
               ))}
             </ul>
@@ -990,6 +1214,7 @@ export function Overview() {
           alertId={chatAlertId}
           alertTitle={chatAlert?.title}
           onClose={() => setChatOpen(false)}
+          onActionCompleted={() => void refreshStatus(token.trim())}
         />
       ) : (
         <button

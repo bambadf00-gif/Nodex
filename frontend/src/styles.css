@@ -235,6 +235,7 @@ textarea:focus-visible {
 }
 
 .token-field input,
+.token-field select,
 .token-field textarea,
 .discussion-panel textarea {
   width: 100%;
@@ -597,6 +598,13 @@ textarea:focus-visible {
   margin-top: 5px;
   color: #8f9992;
   font-size: 11px;
+}
+
+.log-alert__investigation-report {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
 }
 
 .action-proposal {
