@@ -235,6 +235,7 @@ textarea:focus-visible {
 }
 
 .token-field input,
+.token-field textarea,
 .discussion-panel textarea {
   width: 100%;
   border: 1px solid #303a3e;
@@ -245,6 +246,7 @@ textarea:focus-visible {
 }
 
 .token-field input::placeholder,
+.token-field textarea::placeholder,
 .discussion-panel textarea::placeholder {
   color: #667176;
 }
@@ -842,6 +844,22 @@ textarea:focus-visible {
 }
 
 .chat-panel__form button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.chat-memory-clear {
+  align-self: flex-start;
+  margin: 0 12px 10px;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: #aaa;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chat-memory-clear:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }

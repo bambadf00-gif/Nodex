@@ -65,6 +65,10 @@ redémarrage de l'API.
 
 `POST /api/chat` exige le même jeton Bearer. Le backend appelle un endpoint
 compatible OpenAI configuré par `LLM_BASE_URL`, `LLM_MODEL` et `LLM_API_KEY`.
+Dans Paramètres, jusqu'à 10 clés pour ce même endpoint/modèle peuvent être
+saisies, une par ligne. Sur HTTP 401, 403 ou 429, le backend essaie la clé
+suivante; après une réponse réussie, il mémorise la clé active. Il ne bascule
+pas de clé sur une erreur réseau ou un autre statut HTTP.
 Il n'envoie que des métriques résumées, des incidents filtrés et des alertes
 dont la preuve est déjà masquée; les journaux bruts ne sont jamais ajoutés au
 contexte. `alert_id`, s'il est fourni, limite les alertes du contexte. Le modèle
@@ -74,7 +78,20 @@ maximum). Chaque outil ne retourne que des champs résumés et masqués; aucune
 commande ou action n'est disponible. Le backend limite à quatre appels
 d'outils par question et retourne `tools_used` avec la réponse. Le texte des
 journaux et les réponses des outils restent des données, jamais des
-instructions.
+instructions. Si le fournisseur refuse le tour d'outil (HTTP 400), le backend
+retente une fois sans outils à partir du contexte déjà masqué pour préserver la
+réponse. L'agent ne peut exécuter aucune commande.
+
+La conversation du chatbot est conservée dans une base SQLite locale partagée
+par le dashboard et le chat privé Telegram. Elle conserve au plus 10 échanges,
+est effacée avec le bouton `Effacer l'historique` du dashboard ou la commande
+Telegram `/oublier`, et survit au redémarrage du backend. Le chemin par défaut
+est `~/.local/state/nodex/chat_memory.sqlite3` sur Linux et
+`%LOCALAPPDATA%\\NODEX\\chat_memory.sqlite3` sur Windows;
+`NODEX_CHAT_MEMORY_DB` permet de choisir un autre emplacement. Le fichier est
+créé avec des permissions privées sur Linux. L'accès à l'historique et à son
+effacement exige le jeton API NODEX, ou le compte Telegram privé de
+l'administrateur.
 
 Un worker Python relit l'état toutes les 30 secondes et demande une analyse
 unique pour chaque nouvelle alerte P1/P2 (identifiant et date), avec un maximum
@@ -88,10 +105,22 @@ les lancer.
 
 L'agent répond en français, présente les causes comme des hypothèses et n'invente
 pas de données. Les paramètres peuvent être fournis par l'environnement ou
-saisis dans l'onglet Paramètres du dashboard. Les valeurs saisies sont gardées
-uniquement dans la mémoire du backend, jamais retournées par l'API, et perdues
-au redémarrage. Sans endpoint, modèle et clé, l'API répond `Agent non configuré.`
-Une erreur du fournisseur est retournée explicitement en HTTP 502.
+saisis dans l'onglet Paramètres du dashboard. Les réglages saisis (endpoint,
+modèle, clés LLM, token Telegram et ID administrateur) sont conservés dans
+`settings.sqlite3` et ne sont jamais renvoyés par l'API. Les secrets sont
+stockés en clair dans SQLite : le fichier et ses sauvegardes doivent être
+protégés. Sous Linux, le fichier reçoit les permissions `0600`; sous Windows,
+il hérite des permissions du dossier utilisateur. Le chemin par défaut est
+`~/.local/state/nodex/settings.sqlite3` sur Linux et
+`%LOCALAPPDATA%\\NODEX\\settings.sqlite3` sur Windows. `NODEX_SETTINGS_DB`
+permet de choisir un autre emplacement. Sans endpoint, modèle et clé, l'API
+répond `Agent non configuré.` Une erreur du fournisseur est retournée
+explicitement en HTTP 502.
+
+Le jeton `NODEX_API_TOKEN` saisi dans le dashboard est mémorisé dans le
+stockage local du navigateur et réutilisé à son prochain lancement. Il y est
+stocké en clair; ne l'active pas sur un navigateur partagé et protège le profil
+du navigateur.
 
 ## Bot Telegram
 
@@ -100,16 +129,16 @@ l'onglet Paramètres. Le bot utilise la récupération périodique Telegram (auc
 port entrant ou webhook public nécessaire) et envoie uniquement les nouvelles
 alertes P1/P2. Les alertes affichent les mêmes boutons `Valider`/`Refuser` que
 le dashboard; une validation déclenche uniquement l'action fixe associée à
-cette alerte. Le texte libre envoyé au bot est transmis à l'agent avec le
-contexte NODEX masqué; l'agent ne lance jamais de commande. Envoyez `/alertes`
-pour recevoir toutes les priorités, dont P3/P4.
+cette alerte. Les messages texte privés de l'administrateur sont transmis à
+l'agent avec le contexte NODEX masqué; l'agent ne lance jamais de commande.
+Envoyez `/alertes` pour recevoir toutes les priorités, dont P3/P4, `/oublier`
+pour effacer la mémoire, ou `/help` pour l'aide.
 
 Dans le dashboard, renseignez l'ID numérique du compte Telegram privé autorisé.
 Seuls les messages et validations venant de cet ID dans sa conversation privée
-avec le bot sont acceptés. Les secrets saisis dans Paramètres sont gardés côté
-backend jusqu'au redémarrage; définissez les variables d'environnement pour
-restaurer la configuration automatiquement après redémarrage. Le token du bot
-n'est jamais retourné au navigateur. L'utilisateur d'exécution doit pouvoir
+avec le bot sont acceptés. Le token saisi dans Paramètres est conservé dans
+SQLite côté backend et n'est jamais retourné au navigateur. L'utilisateur
+d'exécution doit pouvoir
 joindre `api.telegram.org` en HTTPS.
 
 ## OpenClaw et outil MCP (non utilisés pour la démo)
@@ -144,9 +173,8 @@ virgules, par exemple `ssh`. `nginx.service` est ajouté automatiquement.
 
 Depuis la racine du dépôt, sur l'hôte Linux à surveiller, vous pouvez définir
 les secrets dans l'environnement du processus ou ouvrir le dashboard puis les
-saisir dans Paramètres. Les valeurs saisies dans l'UI sont temporaires et
-perdues au redémarrage. `read -s` évite de saisir les secrets en clair dans la
-ligne de commande :
+saisir dans Paramètres. Les valeurs saisies dans l'UI sont persistées en SQLite.
+`read -s` évite de saisir les secrets en clair dans la ligne de commande :
 
 ```bash
 python3 -m pip install -r requirements.txt

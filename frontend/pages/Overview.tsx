@@ -133,6 +133,7 @@ function isServerSettings(value: unknown): value is ServerSettings {
     typeof value.llm_base_url === "string" &&
     typeof value.llm_model === "string" &&
     typeof value.llm_api_key_configured === "boolean" &&
+    typeof value.llm_api_key_count === "number" &&
     typeof value.telegram_bot_token_configured === "boolean" &&
     typeof value.telegram_admin_user_id === "string" &&
     typeof value.agent_configured === "boolean"
@@ -237,6 +238,7 @@ export function Overview() {
     "overview",
   );
   const [token, setToken] = useState("");
+  const autoConnectSavedToken = useRef(false);
   const [data, setData] = useState<StatusPayload | null>(null);
   const [settings, setSettings] = useState<ServerSettings | null>(null);
   const [loading, setLoading] = useState(false);
@@ -260,6 +262,20 @@ export function Overview() {
   const requestInFlight = useRef(false);
   const requestVersion = useRef(0);
   const telegramConfigToken = useRef("");
+
+  useEffect(() => {
+    try {
+      const savedToken = window.localStorage.getItem("nodex_api_token");
+      if (savedToken) {
+        autoConnectSavedToken.current = true;
+        setToken(savedToken);
+      }
+    } catch {
+      setSettingsError(
+        "Impossible de lire le jeton mémorisé dans le navigateur.",
+      );
+    }
+  }, []);
 
   const refreshStatus = useCallback(async (bearerToken: string) => {
     if (requestInFlight.current) return;
@@ -325,6 +341,12 @@ export function Overview() {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!autoConnectSavedToken.current || !token.trim()) return;
+    autoConnectSavedToken.current = false;
+    void refreshStatus(token.trim());
+  }, [refreshStatus, token]);
 
   useEffect(() => {
     if (!autoRefreshEnabled || paused || !token.trim()) return;
@@ -450,7 +472,7 @@ export function Overview() {
       }
       setSettings(body);
       setSettingsMessage(
-        "Paramètres enregistrés en mémoire sur le backend.",
+        "Paramètres enregistrés dans SQLite sur le serveur.",
       );
       return true;
     } catch (saveError) {
@@ -600,13 +622,24 @@ export function Overview() {
             onApiTokenChange={(value) => {
               requestVersion.current += 1;
               setToken(value);
+              setSettingsError("");
+              try {
+                if (value) {
+                  window.localStorage.setItem("nodex_api_token", value);
+                } else {
+                  window.localStorage.removeItem("nodex_api_token");
+                }
+              } catch {
+                setSettingsError(
+                  "Impossible de mémoriser le jeton dans le navigateur.",
+                );
+              }
               setData(null);
               setSettings(null);
               setLastUpdatedAt(null);
               setAutoRefreshEnabled(false);
               setPaused(false);
               setError("");
-              setSettingsError("");
               setSettingsMessage("");
               telegramConfigToken.current = "";
             }}

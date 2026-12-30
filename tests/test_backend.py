@@ -62,7 +62,7 @@ def _report(timestamp, cpu=20.0, nginx_state=None):
 
 
 @pytest.fixture(autouse=True)
-def reset_api_state(monkeypatch):
+def reset_api_state(monkeypatch, tmp_path):
     """Isole l'historique en mémoire entre les tests."""
     app_state = main.app.state
     app_state.history = {"reports": [], "incidents": []}
@@ -74,12 +74,24 @@ def reset_api_state(monkeypatch):
     app_state.pending_actions = {}
     app_state.runtime_settings = {}
     app_state.runtime_settings = {}
+    app_state.runtime_settings_loaded = False
     app_state.telegram_admin_user_id = ""
     app_state.telegram_notified_alerts = set()
     app_state.agent_analyses = {}
     app_state.agent_analysis_attempts = []
     app_state.agent_analysis_queue = Queue()
     monkeypatch.setenv("NODEX_API_TOKEN", API_TOKEN)
+    monkeypatch.setenv(
+        "NODEX_CHAT_MEMORY_DB",
+        str(tmp_path / "chat_memory.sqlite3"),
+    )
+    monkeypatch.setenv(
+        "NODEX_SETTINGS_DB",
+        str(tmp_path / "settings.sqlite3"),
+    )
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.delenv("NODEX_TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("NODEX_TELEGRAM_ADMIN_USER_ID", raising=False)
     monkeypatch.setattr(main, "collect_log_alerts", lambda: [])
@@ -580,6 +592,74 @@ def test_chat_uses_masked_server_context_and_fixed_system_instructions(
     assert captured["timeout"] == 30
 
 
+def test_chat_memory_is_reused_bounded_and_clearable(monkeypatch):
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setattr(
+        main,
+        "_chat_context",
+        lambda _alert_id: {"metrics": {}, "incidents": [], "alerts": []},
+    )
+    seen_history = []
+
+    def fake_chat_model(message, _context, history=None):
+        seen_history.append(history)
+        return {"answer": "Réponse à " + message, "tools_used": []}
+
+    monkeypatch.setattr(main, "_call_chat_model", fake_chat_model)
+
+    headers = {"Authorization": "Bearer " + API_TOKEN}
+    with TestClient(main.app) as client:
+        first = client.post(
+            "/api/chat",
+            headers=headers,
+            json={"message": "Bonjour"},
+        )
+        second = client.post(
+            "/api/chat",
+            headers=headers,
+            json={"message": "Tu te souviens ?"},
+        )
+    with TestClient(main.app) as client:
+        history = client.get("/api/chat/history", headers=headers)
+        unauthorized = client.delete("/api/chat/history")
+        cleared = client.delete("/api/chat/history", headers=headers)
+        empty_history = client.get("/api/chat/history", headers=headers)
+
+    assert first.status_code == second.status_code == 200
+    assert seen_history == [
+        [],
+        [
+            {"id": 1, "role": "user", "text": "Bonjour"},
+            {"id": 2, "role": "assistant", "text": "Réponse à Bonjour"},
+        ],
+    ]
+    assert [item["text"] for item in history.json()["messages"]] == [
+        "Bonjour",
+        "Réponse à Bonjour",
+        "Tu te souviens ?",
+        "Réponse à Tu te souviens ?",
+    ]
+    assert unauthorized.status_code == 401
+    assert cleared.json() == {"deleted": True}
+    assert empty_history.json() == {"messages": []}
+
+
+def test_chat_memory_keeps_only_the_most_recent_ten_turns():
+    for index in range(11):
+        main._save_chat_exchange(
+            "Question " + str(index),
+            "Réponse " + str(index),
+        )
+
+    history = main._get_chat_memory()
+
+    assert len(history) == main._CHAT_MEMORY_LIMIT
+    assert history[0]["text"] == "Question 1"
+    assert history[-1]["text"] == "Réponse 10"
+
+
 def test_chat_tools_are_read_only_masked_and_reported(monkeypatch):
     monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
     monkeypatch.setenv("LLM_MODEL", "test-model")
@@ -694,6 +774,83 @@ def test_chat_reports_safe_provider_authentication_error(monkeypatch):
     assert response.status_code == 502
     assert "refuse l’authentification" in response.json()["detail"]
     assert "do-not-return-this-key" not in response.text
+
+
+def test_chat_retries_without_tools_after_provider_rejects_tool_payload(
+    monkeypatch,
+):
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setattr(
+        main,
+        "_chat_context",
+        lambda _alert_id: {
+            "metrics": {},
+            "incidents": [],
+            "alerts": [{"id": "p1", "priority": "P1", "title": "Alerte"}],
+        },
+    )
+    tool_call = {
+        "id": "call-status",
+        "type": "function",
+        "function": {"name": "get_status", "arguments": "{}"},
+    }
+    payloads = []
+    responses = [
+        {
+            "choices": [
+                {"message": {"content": None, "tool_calls": [tool_call]}}
+            ]
+        },
+        HTTPError(
+            "https://llm.example/v1/chat/completions", 400, "Bad Request", {}, None
+        ),
+        {"choices": [{"message": {"content": "On peut en parler."}}]},
+    ]
+
+    def fake_urlopen(request, timeout):
+        payloads.append(json.loads(request.data))
+        value = responses.pop(0)
+        if isinstance(value, HTTPError):
+            raise value
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps(value).encode("utf-8")
+
+        return FakeResponse()
+
+    monkeypatch.setattr(main, "urlopen", fake_urlopen)
+
+    with TestClient(main.app) as client:
+        response = client.post(
+            "/api/chat",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+            json={"message": "Peut-on en parler ?"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "answer": "On peut en parler.",
+        "tools_used": ["get_status"],
+    }
+    assert payloads[0]["tool_choice"] == "auto"
+    assert "tools" in payloads[0]
+    assert payloads[1]["messages"][-1]["role"] == "tool"
+    assert "tools" not in payloads[2]
+    assert not any(
+        message["role"] == "tool" for message in payloads[2]["messages"]
+    )
+    assert payloads[2]["messages"][1]["content"].endswith(
+        "Question:\nPeut-on en parler ?"
+    )
 
 
 def test_chat_enforces_four_tool_calls_per_question(monkeypatch):
@@ -1156,6 +1313,70 @@ def test_telegram_alertes_command_can_request_all_priorities(monkeypatch):
     assert "P4 · Autre erreur" in sent[1][1]["text"]
 
 
+def test_telegram_private_admin_can_chat_with_agent(monkeypatch):
+    sent = []
+    seen_history = []
+    main._save_chat_exchange("Question précédente", "Réponse précédente")
+    monkeypatch.setattr(
+        main,
+        "_chat_context",
+        lambda _alert_id: {"alerts": []},
+    )
+
+    def fake_chat_model(message, _context, history=None):
+        seen_history.append(history)
+        return {
+            "answer": "Bien sûr, parlons-en.",
+            "tools_used": ["get_alerts"],
+        }
+
+    monkeypatch.setattr(
+        main,
+        "_call_chat_model",
+        fake_chat_model,
+    )
+    monkeypatch.setattr(
+        main,
+        "_telegram_call",
+        lambda method, payload, **_kwargs: sent.append((method, payload)),
+    )
+    update = {
+        "message": {
+            "from": {"id": 123456789},
+            "chat": {"id": 123456789},
+            "text": "Parle-moi des alertes.",
+        }
+    }
+
+    main._process_telegram_update(update, "123456789")
+    main._process_telegram_update(update, "987654321")
+    forget = {
+        "message": {
+            "from": {"id": 987654321},
+            "chat": {"id": 987654321},
+            "text": "/oublier",
+        }
+    }
+    main._process_telegram_update(forget, "123456789")
+    assert len(main._get_chat_memory()) == 4
+    forget["message"]["from"]["id"] = 123456789
+    forget["message"]["chat"]["id"] = 123456789
+    main._process_telegram_update(forget, "123456789")
+
+    assert seen_history == [
+        [
+            {"id": 1, "role": "user", "text": "Question précédente"},
+            {"id": 2, "role": "assistant", "text": "Réponse précédente"},
+        ]
+    ]
+    assert main._get_chat_memory() == []
+    assert len(sent) == 2
+    assert sent[0][0] == "sendMessage"
+    assert "Bien sûr, parlons-en." in sent[0][1]["text"]
+    assert "get_alerts" in sent[0][1]["text"]
+    assert "effacé" in sent[1][1]["text"]
+
+
 def test_settings_api_keeps_secrets_server_side_and_uses_runtime_llm(
     monkeypatch,
 ):
@@ -1246,3 +1467,101 @@ def test_settings_api_keeps_secrets_server_side_and_uses_runtime_llm(
     assert captured["request"].get_header("Authorization") == (
         "Bearer test-gemini-secret"
     )
+
+
+def test_runtime_settings_survive_backend_restart():
+    headers = {"Authorization": "Bearer " + API_TOKEN}
+    settings = {
+        "llm_base_url": "https://llm.example/v1",
+        "llm_model": "test-model",
+        "llm_api_keys": ["primary-secret", "backup-secret"],
+        "telegram_bot_token": "telegram-secret",
+        "telegram_admin_user_id": "123456789",
+    }
+
+    with TestClient(main.app) as client:
+        saved = client.put(
+            "/api/v1/settings",
+            headers=headers,
+            json=settings,
+        )
+        main.app.state.runtime_settings = {}
+        main.app.state.runtime_settings_loaded = False
+        restored = client.get("/api/v1/settings", headers=headers)
+
+    assert saved.status_code == 200
+    assert saved.json()["llm_api_key_count"] == 2
+    assert restored.status_code == 200
+    assert restored.json()["llm_base_url"] == settings["llm_base_url"]
+    assert restored.json()["llm_model"] == settings["llm_model"]
+    assert restored.json()["llm_api_key_count"] == 2
+    assert restored.json()["telegram_bot_token_configured"] is True
+    assert restored.json()["telegram_admin_user_id"] == "123456789"
+    assert "primary-secret" not in restored.text
+    assert "backup-secret" not in restored.text
+    assert "telegram-secret" not in restored.text
+
+
+def test_settings_rejects_too_many_api_keys_without_echoing_secrets():
+    keys = [f"private-key-{index}" for index in range(11)]
+
+    with TestClient(main.app) as client:
+        response = client.put(
+            "/api/v1/settings",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+            json={"llm_api_keys": keys},
+        )
+
+    assert response.status_code == 422
+    assert all(key not in response.text for key in keys)
+
+
+def test_chat_fails_over_to_next_llm_key_on_quota_error(monkeypatch):
+    main.app.state.runtime_settings = {
+        "llm_base_url": "https://llm.example/v1",
+        "llm_model": "test-model",
+        "llm_api_keys": ["primary-secret", "backup-secret"],
+        "llm_active_api_key_index": 0,
+    }
+    main.app.state.runtime_settings_loaded = True
+    used_keys = []
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return b'{"choices":[{"message":{"content":"Agent pr\\u00eat."}}]}'
+
+    def fake_urlopen(request, timeout):
+        used_keys.append(request.get_header("Authorization"))
+        if len(used_keys) == 1:
+            raise HTTPError(
+                request.full_url,
+                429,
+                "Too Many Requests",
+                {},
+                None,
+            )
+        return FakeResponse()
+
+    monkeypatch.setattr(main, "urlopen", fake_urlopen)
+
+    result = main._call_chat_model(
+        "Bonjour",
+        {"metrics": {}, "incidents": [], "alerts": []},
+    )
+
+    assert result == {"answer": "Agent prêt.", "tools_used": []}
+    assert used_keys == ["Bearer primary-secret", "Bearer backup-secret"]
+    assert main.app.state.runtime_settings["llm_active_api_key_index"] == 1
+    main.app.state.runtime_settings = {}
+    main.app.state.runtime_settings_loaded = False
+    assert main._configured_llm_api_keys() == [
+        "primary-secret",
+        "backup-secret",
+    ]
+    assert main.app.state.runtime_settings["llm_active_api_key_index"] == 1

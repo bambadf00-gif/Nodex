@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 type ChatMessage = {
   id: number;
@@ -28,6 +28,28 @@ function isChatResponse(
   );
 }
 
+function isChatHistory(
+  value: unknown,
+): value is { messages: ChatMessage[] } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "messages" in value &&
+    Array.isArray(value.messages) &&
+    value.messages.every(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        "id" in item &&
+        typeof item.id === "number" &&
+        "role" in item &&
+        (item.role === "user" || item.role === "assistant") &&
+        "text" in item &&
+        typeof item.text === "string",
+    )
+  );
+}
+
 function responseError(status: number, body: unknown): string {
   if (status === 401) return "Jeton NODEX invalide ou absent.";
   if (
@@ -53,6 +75,35 @@ export function Assistant({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/chat/history", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (response) => {
+        const body: unknown = await response.json().catch(() => null);
+        if (!response.ok) {
+          throw new Error(responseError(response.status, body));
+        }
+        if (!isChatHistory(body)) {
+          throw new Error("Historique de conversation invalide.");
+        }
+        if (active) setMessages(body.messages);
+      })
+      .catch((loadError: unknown) => {
+        if (active) {
+          setError(
+            loadError instanceof Error
+              ? loadError.message
+              : "Impossible de charger l’historique.",
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
   async function sendMessage() {
     const message = draft.trim();
     if (!message || busy) return;
@@ -62,7 +113,7 @@ export function Assistant({
     setBusy(true);
     setMessages((current) => [
       ...current,
-      { id: current.length, role: "user", text: message },
+      { id: Date.now() + current.length, role: "user", text: message },
     ]);
 
     try {
@@ -84,7 +135,7 @@ export function Assistant({
       setMessages((current) => [
         ...current,
         {
-          id: current.length,
+          id: Date.now() + current.length,
           role: "assistant",
           text: body.answer,
           toolsUsed: body.tools_used ?? [],
@@ -98,6 +149,28 @@ export function Assistant({
       );
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function clearHistory() {
+    if (busy) return;
+    setError("");
+    try {
+      const response = await fetch("/api/chat/history", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const body: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(responseError(response.status, body));
+      }
+      setMessages([]);
+    } catch (clearError) {
+      setError(
+        clearError instanceof Error
+          ? clearError.message
+          : "Impossible d’effacer l’historique.",
+      );
     }
   }
 
@@ -119,7 +192,9 @@ export function Assistant({
       <div className="chat-panel__messages" aria-live="polite">
         {messages.length === 0 ? (
           <p className="chat-panel__intro">
-            Pose une question sur l’état du serveur. L’agent n’exécute aucune action.
+            Pose une question sur l’état du serveur. L’agent reste en lecture
+            seule. Les 10 derniers échanges sont conservés localement et peuvent
+            être effacés ici ou avec /oublier sur Telegram.
           </p>
         ) : null}
         {messages.map((item) => (
@@ -136,6 +211,16 @@ export function Assistant({
         {busy ? <p className="chat-panel__intro">Réponse en cours…</p> : null}
       </div>
       {error ? <p className="notice notice--error">{error}</p> : null}
+      {messages.length > 0 ? (
+        <button
+          type="button"
+          className="chat-memory-clear"
+          onClick={() => void clearHistory()}
+          disabled={busy}
+        >
+          Effacer l’historique
+        </button>
+      ) : null}
       <form
         className="chat-panel__form"
         onSubmit={(event) => {

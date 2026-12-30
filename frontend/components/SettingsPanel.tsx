@@ -4,6 +4,7 @@ export type ServerSettings = {
   llm_base_url: string;
   llm_model: string;
   llm_api_key_configured: boolean;
+  llm_api_key_count: number;
   telegram_bot_token_configured: boolean;
   telegram_admin_user_id: string;
   agent_configured: boolean;
@@ -13,6 +14,7 @@ export type RuntimeSettingsUpdate = {
   llm_base_url: string;
   llm_model: string;
   llm_api_key?: string;
+  llm_api_keys?: string[];
   clear_llm_api_key: boolean;
   telegram_bot_token?: string;
   clear_telegram_bot_token: boolean;
@@ -42,7 +44,7 @@ export function SettingsPanel({
 }: SettingsPanelProps) {
   const [baseUrl, setBaseUrl] = useState("");
   const [model, setModel] = useState("");
-  const [llmApiKey, setLlmApiKey] = useState("");
+  const [llmApiKeys, setLlmApiKeys] = useState("");
   const [telegramToken, setTelegramToken] = useState("");
   const [adminUserId, setAdminUserId] = useState("");
   const [clearLlmApiKey, setClearLlmApiKey] = useState(false);
@@ -60,14 +62,20 @@ export function SettingsPanel({
     const saved = await onSave({
       llm_base_url: baseUrl.trim(),
       llm_model: model.trim(),
-      llm_api_key: llmApiKey.trim() || undefined,
+      llm_api_keys:
+        llmApiKeys.trim().length > 0
+          ? llmApiKeys
+              .split(/\r?\n/)
+              .map((key) => key.trim())
+              .filter(Boolean)
+          : undefined,
       clear_llm_api_key: clearLlmApiKey,
       telegram_bot_token: telegramToken.trim() || undefined,
       clear_telegram_bot_token: clearTelegramToken,
       telegram_admin_user_id: adminUserId.trim(),
     });
     if (!saved) return;
-    setLlmApiKey("");
+    setLlmApiKeys("");
     setTelegramToken("");
     setClearLlmApiKey(false);
     setClearTelegramToken(false);
@@ -79,9 +87,9 @@ export function SettingsPanel({
         <p className="eyebrow">Configuration</p>
         <h2>Paramètres du serveur</h2>
         <p>
-          Les clés sont envoyées directement au backend puis gardées en mémoire
-          jusqu’à son redémarrage. Le navigateur ne les conserve pas durablement
-          et l’API ne les renvoie jamais.
+          Les clés LLM et le token Telegram sont gardés dans SQLite sur le
+          serveur et ne sont jamais renvoyés par l’API. La base les stocke en
+          clair : protège son fichier et ses sauvegardes.
         </p>
         <p className="settings-page__warning">
           Utilise cette page sur un réseau privé de confiance; préfère HTTPS
@@ -96,7 +104,9 @@ export function SettingsPanel({
           </div>
           <div>
             <h3 id="api-settings-heading">Connexion NODEX</h3>
-            <p>Jeton d’accès API, gardé uniquement en mémoire dans le navigateur.</p>
+            <p>
+              Jeton d’accès API mémorisé dans le stockage local de ce navigateur.
+            </p>
           </div>
         </div>
         <div className="settings-api-row">
@@ -158,24 +168,31 @@ export function SettingsPanel({
             </label>
             <label className="token-field settings-fields__wide">
               <span>
-                Clé API Gemini{" "}
-                {settings?.llm_api_key_configured ? "(déjà configurée)" : ""}
+                Clés API LLM (une par ligne){" "}
+                {settings?.llm_api_key_configured
+                  ? `(${settings.llm_api_key_count} enregistrée${settings.llm_api_key_count === 1 ? "" : "s"})`
+                  : ""}
               </span>
-              <input
-                type="password"
-                value={llmApiKey}
+              <textarea
+                rows={4}
+                value={llmApiKeys}
                 onChange={(event) => {
-                  setLlmApiKey(event.target.value);
+                  setLlmApiKeys(event.target.value);
                   setClearLlmApiKey(false);
                 }}
                 autoComplete="new-password"
                 placeholder={
                   settings?.llm_api_key_configured
-                    ? "Laisser vide pour conserver la clé"
-                    : "Saisis la clé API Gemini"
+                    ? "Laisser vide pour conserver les clés; saisir une clé par ligne pour les remplacer"
+                    : "Saisis une clé API par ligne"
                 }
               />
             </label>
+            <p className="settings-fields__wide">
+              Jusqu’à 10 clés pour le même endpoint et le même modèle. NODEX
+              essaie la suivante si le fournisseur refuse la clé ou signale
+              une limite/quota atteint.
+            </p>
             {settings?.llm_api_key_configured ? (
               <label className="settings-clear">
                 <input
@@ -183,7 +200,7 @@ export function SettingsPanel({
                   checked={clearLlmApiKey}
                   onChange={(event) => setClearLlmApiKey(event.target.checked)}
                 />
-                Effacer la clé API enregistrée en mémoire
+                Effacer toutes les clés API enregistrées dans SQLite
               </label>
             ) : null}
           </div>
@@ -245,7 +262,7 @@ export function SettingsPanel({
                     setClearTelegramToken(event.target.checked)
                   }
                 />
-                Effacer le token Telegram enregistré en mémoire
+                Effacer le token Telegram enregistré dans SQLite
               </label>
             ) : null}
           </div>
