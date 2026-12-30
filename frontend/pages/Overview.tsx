@@ -1,19 +1,47 @@
+import "@fontsource/manrope/latin-400.css";
+import "@fontsource/manrope/latin-500.css";
+import "@fontsource/manrope/latin-600.css";
+import "@fontsource/manrope/latin-700.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Assistant } from "../components/Assistant";
-import { PageHeader } from "../components/PageHeader";
 import {
   SettingsPanel,
   type RuntimeSettingsUpdate,
   type ServerSettings,
 } from "../components/SettingsPanel";
 
+const nodexLogo = new URL("../asssets/nodex-logo.svg", import.meta.url).href;
+const assistantLogo = new URL(
+  "../asssets/nodex-assistant.svg",
+  import.meta.url,
+).href;
+
 type UsageMetric = {
   usage_percent?: number | null;
 };
 
 type Partition = {
+  device?: string;
+  filesystem?: string;
   mountpoint?: string;
   usage_percent?: number | null;
+  total_bytes?: number | null;
+  used_bytes?: number | null;
+  free_bytes?: number | null;
+};
+
+type ProcessEntry = {
+  pid: number;
+  name: string;
+  cpu_percent: number;
+  memory_percent: number;
+};
+
+type SoftwareEntry = {
+  name?: string | null;
+  version?: string | null;
+  manager?: string | null;
+  package_id?: string | null;
 };
 
 type Incident = {
@@ -67,7 +95,6 @@ type LogAlert = {
 };
 
 type AlertPriority = "P1" | "P2" | "P3" | "P4";
-
 type ActionHistoryEntry = {
   date: string;
   decision: string;
@@ -83,8 +110,13 @@ type StatusPayload = {
       cpu?: UsageMetric | null;
       memory?: UsageMetric | null;
       disk?: { partitions?: Partition[] } | null;
+      processes?: ProcessEntry[];
     } | null;
-    software_inventory?: { total?: number | null } | null;
+    software_inventory?: {
+      total?: number | null;
+      by_manager?: Record<string, number>;
+      software?: SoftwareEntry[];
+    } | null;
     summary?: { total_software?: number | null };
     sources?: {
       system_collector?: { status?: string };
@@ -100,15 +132,56 @@ type StatusPayload = {
   action_history?: ActionHistoryEntry[];
 };
 
-type MetricCardProps = {
-  label: string;
-  value: string;
-  detail: string;
-  accent?: "green" | "amber" | "red";
-};
+type DashboardTab = "overview" | "resources" | "settings";
+type Theme = "dark" | "light";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function isProcessEntry(value: unknown): value is ProcessEntry {
+  return (
+    isRecord(value) &&
+    typeof value.pid === "number" &&
+    typeof value.name === "string" &&
+    typeof value.cpu_percent === "number" &&
+    typeof value.memory_percent === "number"
+  );
+}
+
+function isSoftwareEntry(value: unknown): value is SoftwareEntry {
+  return (
+    isRecord(value) &&
+    (value.name === undefined ||
+      value.name === null ||
+      typeof value.name === "string") &&
+    (value.version === undefined ||
+      value.version === null ||
+      typeof value.version === "string") &&
+    (value.manager === undefined ||
+      value.manager === null ||
+      typeof value.manager === "string") &&
+    (value.package_id === undefined ||
+      value.package_id === null ||
+      typeof value.package_id === "string")
+  );
+}
+
+function isPartition(value: unknown): value is Partition {
+  return (
+    isRecord(value) &&
+    (value.mountpoint === undefined || typeof value.mountpoint === "string") &&
+    (value.filesystem === undefined || typeof value.filesystem === "string") &&
+    (value.usage_percent === undefined ||
+      value.usage_percent === null ||
+      typeof value.usage_percent === "number") &&
+    (value.total_bytes === undefined ||
+      value.total_bytes === null ||
+      typeof value.total_bytes === "number") &&
+    (value.free_bytes === undefined ||
+      value.free_bytes === null ||
+      typeof value.free_bytes === "number")
+  );
 }
 
 function isLogAlert(value: unknown): value is LogAlert {
@@ -235,6 +308,23 @@ function formatPercent(value: number | null): string {
     : `${value.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} %`;
 }
 
+function formatBytes(value: number | null | undefined): string {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return "Indisponible";
+  }
+  if (value < 1024) return `${value} o`;
+  const units = ["Ko", "Mo", "Go", "To"];
+  let amount = value / 1024;
+  let unitIndex = 0;
+  while (amount >= 1024 && unitIndex < units.length - 1) {
+    amount /= 1024;
+    unitIndex += 1;
+  }
+  return `${amount.toLocaleString("fr-FR", {
+    maximumFractionDigits: 1,
+  })} ${units[unitIndex]}`;
+}
+
 function formatTimestamp(value: string | undefined): string {
   if (!value) return "Heure non fournie";
   const date = new Date(value);
@@ -251,16 +341,6 @@ function formatUpdateTime(value: Date | null): string {
     dateStyle: "medium",
     timeStyle: "medium",
   }).format(value);
-}
-
-function MetricCard({ label, value, detail, accent = "green" }: MetricCardProps) {
-  return (
-    <article className={`metric-card metric-card--${accent}`}>
-      <p className="metric-card__label">{label}</p>
-      <p className="metric-card__value">{value}</p>
-      <p className="metric-card__detail">{detail}</p>
-    </article>
-  );
 }
 
 function severityLabel(severity: LogAlert["severity"]): string {
@@ -292,9 +372,20 @@ function errorText(status: number, detail: unknown): string {
 }
 
 export function Overview() {
-  const [activeTab, setActiveTab] = useState<"overview" | "settings">(
-    "overview",
-  );
+  const [activeTab, setActiveTab] = useState<DashboardTab>("overview");
+  const [theme, setTheme] = useState<Theme>(() => {
+    const systemTheme = () =>
+      window.matchMedia("(prefers-color-scheme: light)").matches
+        ? "light"
+        : "dark";
+    try {
+      const savedTheme = window.localStorage.getItem("nodex_theme");
+      if (savedTheme === "light" || savedTheme === "dark") return savedTheme;
+      return systemTheme();
+    } catch {
+      return systemTheme();
+    }
+  });
   const [token, setToken] = useState("");
   const autoConnectSavedToken = useRef(false);
   const [data, setData] = useState<StatusPayload | null>(null);
@@ -316,14 +407,38 @@ export function Overview() {
     alertId: string;
     message: string;
   } | null>(null);
-  const [chatOpen, setChatOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(min-width: 1180px)").matches,
+  );
+  const [resourcesChatOpen, setResourcesChatOpen] = useState(false);
+  const [settingsChatOpen, setSettingsChatOpen] = useState(false);
   const [chatAlertId, setChatAlertId] = useState<string | null>(null);
-  const [selectedPriority, setSelectedPriority] =
-    useState<AlertPriority | null>(null);
-  const [alertPage, setAlertPage] = useState(0);
+  const [selectedAlertId, setSelectedAlertId] = useState<string | null>(null);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsMessage, setSettingsMessage] = useState("");
   const [settingsError, setSettingsError] = useState("");
+  const [softwareFilter, setSoftwareFilter] = useState("");
+  const [softwarePage, setSoftwarePage] = useState(0);
+  const assistantOpen =
+    activeTab === "resources"
+      ? resourcesChatOpen
+      : activeTab === "settings"
+        ? settingsChatOpen
+        : chatOpen;
+  const setActiveAssistantOpen = useCallback(
+    (open: boolean) => {
+      if (activeTab === "resources") {
+        setResourcesChatOpen(open);
+      } else if (activeTab === "settings") {
+        setSettingsChatOpen(open);
+      } else {
+        setChatOpen(open);
+      }
+    },
+    [activeTab],
+  );
   const requestInFlight = useRef(false);
   const requestVersion = useRef(0);
   const telegramConfigToken = useRef("");
@@ -341,6 +456,14 @@ export function Overview() {
       );
     }
   }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("nodex_theme", theme);
+    } catch {
+      setSettingsError("Impossible de mémoriser le thème dans le navigateur.");
+    }
+  }, [theme]);
 
   const refreshStatus = useCallback(async (bearerToken: string) => {
     if (requestInFlight.current) return;
@@ -511,6 +634,14 @@ export function Overview() {
   ) {
     const proposalId = requestedProposalId ?? alert.action?.proposal_id;
     if (!proposalId || !token.trim() || requestInFlight.current) return;
+    if (
+      decision === "approve" &&
+      !window.confirm(
+        "Cette action peut interrompre ou bloquer un accès au serveur. Veux-tu vraiment la valider ?",
+      )
+    ) {
+      return;
+    }
 
     requestInFlight.current = true;
     setLoading(true);
@@ -641,16 +772,57 @@ export function Overview() {
   const partitions = metrics?.disk?.partitions;
   const diskValues = Array.isArray(partitions)
     ? partitions
+        .filter(isPartition)
         .map((partition) => asPercent(partition.usage_percent))
         .filter((value): value is number => value !== null)
     : [];
   const disk = diskValues.length > 0 ? Math.max(...diskValues) : null;
+  const diskPartitions = Array.isArray(partitions)
+    ? partitions.filter(isPartition)
+    : [];
+  const processItems = Array.isArray(metrics?.processes)
+    ? metrics.processes.filter(isProcessEntry)
+    : [];
+  const topProcesses = [...processItems]
+    .sort((first, second) => second.cpu_percent - first.cpu_percent)
+    .slice(0, 10);
 
+  const softwareInventory = data?.report.software_inventory;
   const softwareTotal =
     data?.report.summary?.total_software ??
-    data?.report.software_inventory?.total;
+    softwareInventory?.total;
   const softwareAvailable =
     typeof softwareTotal === "number" && Number.isFinite(softwareTotal);
+  const softwareItems = Array.isArray(softwareInventory?.software)
+    ? softwareInventory.software.filter(isSoftwareEntry)
+    : [];
+  const filteredSoftware = softwareItems
+    .filter((item) => {
+      const search = softwareFilter.trim().toLocaleLowerCase("fr-FR");
+      if (!search) return true;
+      return [item.name, item.package_id, item.version, item.manager]
+        .filter((value): value is string => typeof value === "string")
+        .some((value) => value.toLocaleLowerCase("fr-FR").includes(search));
+    })
+    .sort((first, second) =>
+      (first.name ?? first.package_id ?? "").localeCompare(
+        second.name ?? second.package_id ?? "",
+        "fr-FR",
+      ),
+    );
+  const softwarePageSize = 6;
+  const softwarePageCount = Math.ceil(filteredSoftware.length / softwarePageSize);
+  const currentSoftwarePage = Math.min(
+    softwarePage,
+    Math.max(0, softwarePageCount - 1),
+  );
+  const pageSoftware = filteredSoftware.slice(
+    currentSoftwarePage * softwarePageSize,
+    (currentSoftwarePage + 1) * softwarePageSize,
+  );
+  const softwareManagers = Object.entries(softwareInventory?.by_manager ?? {})
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number")
+    .sort((first, second) => second[1] - first[1]);
 
   const incidents = data?.analysis.incidents;
   const activeIncidents =
@@ -672,34 +844,41 @@ export function Overview() {
         alertPriorityOrder[alertPriority(second)] ||
       Date.parse(second.date) - Date.parse(first.date),
   );
-  const chatAlert = logAlerts.find((alert) => alert.id === chatAlertId);
   const alertCounts = (["P1", "P2", "P3", "P4"] as const).map((priority) => ({
     priority,
     count: logAlerts.filter((alert) => alertPriority(alert) === priority).length,
   }));
-  const filteredAlerts = selectedPriority
-    ? logAlerts.filter((alert) => alertPriority(alert) === selectedPriority)
-    : logAlerts;
-  const alertsPerPage = 6;
-  const alertPageCount = Math.ceil(filteredAlerts.length / alertsPerPage);
-  const currentAlertPage = Math.min(alertPage, Math.max(0, alertPageCount - 1));
-  const pageAlerts = filteredAlerts.slice(
-    currentAlertPage * alertsPerPage,
-    (currentAlertPage + 1) * alertsPerPage,
-  );
-  const firstVisibleAlert = currentAlertPage * alertsPerPage + 1;
-  const lastVisibleAlert = Math.min(
-    (currentAlertPage + 1) * alertsPerPage,
-    filteredAlerts.length,
-  );
+  const p1Count = alertCounts.find((item) => item.priority === "P1")?.count ?? 0;
+  const p2Count = alertCounts.find((item) => item.priority === "P2")?.count ?? 0;
+  const selectedAlert =
+    logAlerts.find((alert) => alert.id === selectedAlertId) ??
+    logAlerts[0] ??
+    null;
+  const chatAlert =
+    logAlerts.find((alert) => alert.id === chatAlertId) ??
+    (assistantOpen ? selectedAlert : null);
   const systemSource = data?.report.sources?.system_collector?.status;
   const inventorySource = data?.report.sources?.software_inventory?.status;
   const isPartial = systemSource === "partial" || inventorySource === "partial";
+  const assistantPanel = assistantOpen ? (
+    <Assistant
+      token={token.trim()}
+      alertId={chatAlertId}
+      alertTitle={chatAlert?.title}
+      onClose={() => setActiveAssistantOpen(false)}
+      onActionCompleted={() => void refreshStatus(token.trim())}
+    />
+  ) : null;
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      data-theme={theme}
+      data-active-tab={activeTab}
+    >
       <aside className="app-sidebar">
         <div className="app-brand">
+          <img src={nodexLogo} alt="" />
           <span>Nodex</span>
         </div>
         <nav className="app-nav" aria-label="Navigation principale">
@@ -726,6 +905,26 @@ export function Overview() {
             <span>Vue d’ensemble</span>
           </button>
           <button
+            className={activeTab === "resources" ? "is-active" : ""}
+            type="button"
+            aria-current={activeTab === "resources" ? "page" : undefined}
+            onClick={() => setActiveTab("resources")}
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              width="19"
+              height="19"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+            >
+              <path d="M4 19h16M6 16l3-4 3 2 5-7 2 2" />
+              <circle cx="6" cy="16" r="1" />
+            </svg>
+            <span>Ressources</span>
+          </button>
+          <button
             className={activeTab === "settings" ? "is-active" : ""}
             type="button"
             aria-current={activeTab === "settings" ? "page" : undefined}
@@ -750,192 +949,341 @@ export function Overview() {
           <span className={`source-badge__dot${data && !error ? " is-online" : ""}${error ? " is-error" : ""}`} />
           <span>{data && !error ? "Serveur connecté" : "Serveur hors ligne"}</span>
         </div>
+        <button
+          className="theme-toggle"
+          type="button"
+          aria-label={theme === "dark" ? "Passer en mode clair" : "Passer en mode sombre"}
+          onClick={() =>
+            setTheme((current) => (current === "dark" ? "light" : "dark"))
+          }
+        >
+          {theme === "dark" ? "Light" : "Dark"}
+        </button>
       </aside>
 
       <div className="app-content">
-        <PageHeader
-          title={
-            activeTab === "overview"
-              ? "Vue d’ensemble"
-              : "Paramètres"
-          }
-        />
         {activeTab === "settings" ? (
-          <SettingsPanel
-            apiToken={token}
-            settings={settings}
-            saving={settingsSaving}
-            message={settingsMessage}
-            error={settingsError || error}
-            onApiTokenChange={(value) => {
-              requestVersion.current += 1;
-              setToken(value);
-              setSettingsError("");
-              try {
-                if (value) {
-                  window.localStorage.setItem("nodex_api_token", value);
-                } else {
-                  window.localStorage.removeItem("nodex_api_token");
-                }
-              } catch {
-                setSettingsError(
-                  "Impossible de mémoriser le jeton dans le navigateur.",
-                );
-              }
-              setData(null);
-              setSettings(null);
-              setLastUpdatedAt(null);
-              setAutoRefreshEnabled(false);
-              setPaused(false);
-              setError("");
-              setSettingsMessage("");
-              telegramConfigToken.current = "";
-            }}
-            onConnect={() => void connectToApi()}
-            onSave={saveRuntimeSettings}
-          />
-        ) : (
-      <main className="dashboard">
-        <section className="intro">
-          <div>
-            <p className="eyebrow">Surveillance du serveur</p>
-            <h2>État du système</h2>
-            <p className="intro__description">
-              Les indicateurs ne s’affichent qu’après une réponse de l’API.
-            </p>
-          </div>
-          <div className="source-badge" role="status">
-            <span
-              className={`source-badge__dot${data && !error ? " is-online" : ""}${error ? " is-error" : ""}`}
-            />
-            {error
-              ? data
-                ? "API indisponible · dernier état"
-                : "API hors ligne"
-              : data
-                ? `API connectée · données ${data.simulation ? "simulées" : "réelles"}`
-                : "En attente de l’API"}
-          </div>
-        </section>
-
-        <div className="overview-refresh-controls">
-          <button
-            className="refresh-button"
-            type="button"
-            onClick={() => void connectToApi()}
-            disabled={loading || !token.trim()}
+          <div
+            className={`settings-page-layout page-enter${assistantOpen ? " has-assistant" : ""}`}
           >
-            {loading ? "Chargement…" : "Actualiser"}
-          </button>
-          {autoRefreshEnabled ? (
-            <button
-              className="pause-button"
-              type="button"
-              onClick={() => setPaused((current) => !current)}
+            <SettingsPanel
+              apiToken={token}
+              connected={Boolean(data && !error)}
+              settings={settings}
+              saving={settingsSaving}
+              message={settingsMessage}
+              error={settingsError || error}
+              onApiTokenChange={(value) => {
+                requestVersion.current += 1;
+                setToken(value);
+                setSettingsError("");
+                try {
+                  if (value) {
+                    window.localStorage.setItem("nodex_api_token", value);
+                  } else {
+                    window.localStorage.removeItem("nodex_api_token");
+                  }
+                } catch {
+                  setSettingsError(
+                    "Impossible de mémoriser le jeton dans le navigateur.",
+                  );
+                }
+                setData(null);
+                setSettings(null);
+                setLastUpdatedAt(null);
+                setAutoRefreshEnabled(false);
+                setPaused(false);
+                setError("");
+                setSettingsMessage("");
+                telegramConfigToken.current = "";
+              }}
+              onConnect={() => void connectToApi()}
+              onSave={saveRuntimeSettings}
+            />
+            {assistantPanel}
+          </div>
+        ) : activeTab === "resources" ? (
+          <main className="dashboard resources-dashboard page-enter">
+            <div
+              className={`resources-page-layout${assistantOpen ? " has-assistant" : ""}`}
             >
-              {paused ? "Reprendre" : "Pause"}
-            </button>
-          ) : null}
-          {!token.trim() ? (
+              <div className="resources-page-content">
+                <h2 className="resources-title">Ressources</h2>
+                {error ? (
+                  <p className="notice notice--error" role="alert">
+                    {error}
+                    {data ? " Les dernières données reçues restent affichées." : ""}
+                  </p>
+                ) : null}
+
+                <section
+                  className="resource-volumes"
+                  aria-label="Espace libre par volume"
+                >
+                  {diskPartitions.length ? (
+                    diskPartitions.map((partition, index) => (
+                      <article
+                        className="volume-card"
+                        key={`${partition.mountpoint ?? "volume"}-${index}`}
+                      >
+                        <p>
+                          Volume {partition.mountpoint || "sans point de montage"}
+                          {partition.filesystem ? ` · ${partition.filesystem}` : ""}
+                        </p>
+                        <strong>{formatBytes(partition.free_bytes)} libres</strong>
+                        <span>sur {formatBytes(partition.total_bytes)}</span>
+                      </article>
+                    ))
+                  ) : (
+                    <p className="empty-state resource-volumes__empty">
+                      {loading
+                        ? "Chargement des volumes…"
+                        : error
+                          ? "Impossible de charger les volumes."
+                          : data
+                            ? "L’API n’a fourni aucune donnée de volume."
+                            : "Connecte le serveur pour afficher l’espace libre."}
+                    </p>
+                  )}
+                </section>
+
+                <div className="resources-details-grid">
+                  <section
+                    className="resource-panel"
+                    aria-labelledby="processes-heading"
+                  >
+                    <div className="resource-panel__heading">
+                      <h2 id="processes-heading">Processus actifs</h2>
+                    </div>
+                    {topProcesses.length ? (
+                      <div className="resource-table-wrap">
+                        <table className="resource-table">
+                          <thead>
+                            <tr>
+                              <th scope="col">Processus</th>
+                              <th scope="col">PID</th>
+                              <th scope="col">CPU</th>
+                              <th scope="col">RAM</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {topProcesses.map((process) => (
+                              <tr key={`${process.pid}-${process.name}`}>
+                                <td><strong>{process.name}</strong></td>
+                                <td>{process.pid}</td>
+                                <td>{formatPercent(process.cpu_percent)}</td>
+                                <td>{formatPercent(process.memory_percent)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <p className="empty-state">
+                        {loading
+                          ? "Chargement des processus…"
+                          : data
+                            ? "Aucun processus fourni par l’API."
+                            : "Connecte le serveur pour afficher les processus."}
+                      </p>
+                    )}
+                  </section>
+
+                  <section
+                    className="resource-panel resource-panel--software"
+                    aria-labelledby="software-heading"
+                  >
+                    <div className="resource-panel__heading">
+                      <h2 id="software-heading">Logiciels</h2>
+                      {typeof softwareTotal === "number" &&
+                      Number.isFinite(softwareTotal) ? (
+                        <span>{softwareTotal.toLocaleString("fr-FR")}</span>
+                      ) : null}
+                    </div>
+                    {softwareManagers.length ? (
+                      <p className="software-manager-list">
+                        {softwareManagers.map(([manager, count]) =>
+                          `${manager} ${count}`,
+                        ).join(" · ")}
+                      </p>
+                    ) : null}
+                    <label className="software-search">
+                      <span>Rechercher un logiciel</span>
+                      <input
+                        type="search"
+                        value={softwareFilter}
+                        onChange={(event) => {
+                          setSoftwareFilter(event.target.value);
+                          setSoftwarePage(0);
+                        }}
+                        placeholder="Nom ou version"
+                      />
+                    </label>
+                    {filteredSoftware.length ? (
+                      <>
+                        <div className="resource-table-wrap">
+                          <table className="resource-table">
+                            <thead>
+                              <tr>
+                                <th scope="col">Nom</th>
+                                <th scope="col">Version</th>
+                                <th scope="col">Source</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {pageSoftware.map((item, index) => (
+                                <tr
+                                  key={`${item.manager ?? "source"}-${item.package_id ?? item.name ?? index}`}
+                                >
+                                  <td><strong>{item.name || item.package_id || "Sans nom"}</strong></td>
+                                  <td>{item.version || "—"}</td>
+                                  <td>{item.manager || "Inconnue"}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <nav
+                          className="software-pagination"
+                          aria-label="Pages des logiciels"
+                        >
+                          <span>
+                            {pageSoftware.length} logiciels affichés sur{" "}
+                            {typeof softwareTotal === "number" &&
+                            Number.isFinite(softwareTotal)
+                              ? softwareTotal.toLocaleString("fr-FR")
+                              : filteredSoftware.length.toLocaleString("fr-FR")}
+                          </span>
+                          {softwarePageCount > 1 ? (
+                            <div>
+                              <button
+                                type="button"
+                                disabled={currentSoftwarePage === 0}
+                                onClick={() =>
+                                  setSoftwarePage(currentSoftwarePage - 1)
+                                }
+                              >
+                                Précédent
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  currentSoftwarePage >= softwarePageCount - 1
+                                }
+                                onClick={() =>
+                                  setSoftwarePage(currentSoftwarePage + 1)
+                                }
+                              >
+                                Suivant
+                              </button>
+                            </div>
+                          ) : null}
+                        </nav>
+                      </>
+                    ) : (
+                      <p className="empty-state">
+                        {loading
+                          ? "Chargement de l’inventaire logiciel…"
+                          : softwareAvailable
+                            ? softwareFilter.trim()
+                              ? "Aucun logiciel ne correspond à la recherche."
+                              : "La liste détaillée des logiciels n’est pas fournie."
+                            : error
+                              ? "Impossible de charger l’inventaire logiciel."
+                              : "L’inventaire logiciel n’est pas disponible."}
+                      </p>
+                    )}
+                  </section>
+                </div>
+              </div>
+              {assistantPanel}
+            </div>
+          </main>
+        ) : (
+      <main className="dashboard page-enter">
+        <div className="overview-toolbar">
+          <p className="updated-at" role="status">
+            {data
+              ? `Mis à jour ${formatUpdateTime(lastUpdatedAt)} · ${error ? "API indisponible, dernier état affiché" : data.simulation ? "Données simulées" : "Serveur connecté"}${isPartial ? " · collecte partielle" : ""}`
+              : error || "En attente des données du serveur"}
+            {autoRefreshEnabled
+              ? ` · Actualisation ${paused ? "en pause" : "active"}`
+              : ""}
+          </p>
+          <div className="overview-refresh-controls">
             <button
-              className="settings-link"
+              className="refresh-button"
               type="button"
-              onClick={() => setActiveTab("settings")}
+              onClick={() => void connectToApi()}
+              disabled={loading || !token.trim()}
             >
-              Configurer la connexion
+              {loading ? "Chargement…" : "Actualiser"}
             </button>
-          ) : null}
+            {autoRefreshEnabled ? (
+              <button
+                className="pause-button"
+                type="button"
+                onClick={() => setPaused((current) => !current)}
+              >
+                {paused ? "Reprendre" : "Pause"}
+              </button>
+            ) : null}
+            {!token.trim() ? (
+              <button
+                className="settings-link"
+                type="button"
+                onClick={() => setActiveTab("settings")}
+              >
+                Configurer
+              </button>
+            ) : null}
+          </div>
         </div>
 
-        {autoRefreshEnabled ? (
-          <p className="updated-at" role="status">
-            Actualisation automatique toutes les 10 secondes ·{" "}
-            {paused ? "En pause" : "Active"}
-          </p>
-        ) : null}
-        {error ? (
+        {error && !data ? (
           <p className="notice notice--error" role="alert">
             {error}
           </p>
         ) : null}
-        {data ? (
-          <p className="updated-at" role="status">
-            Dernière mise à jour : {formatUpdateTime(lastUpdatedAt)} · Collecte API :{" "}
-            {formatTimestamp(data.timestamp)}
-            {isPartial ? " · Collecte partielle signalée par l’API" : ""}
+        {error && data ? (
+          <p className="notice notice--error overview-stale-notice" role="status">
+            {error} Les dernières données reçues restent affichées.
           </p>
         ) : null}
 
-        <section className="metrics-grid" aria-label="Indicateurs du serveur">
-          <MetricCard
-            label="CPU"
-            value={formatPercent(cpu)}
-            detail={cpu === null ? "Mesure non fournie" : "Utilisation"}
-          />
-          <MetricCard
-            label="RAM"
-            value={formatPercent(memory)}
-            detail={memory === null ? "Mesure non fournie" : "Utilisation"}
-            accent="amber"
-          />
-          <MetricCard
-            label="Disque"
-            value={formatPercent(disk)}
-            detail={
-              disk === null
-                ? "Mesure non fournie"
-                : `Maximum sur ${diskValues.length} volume${diskValues.length === 1 ? "" : "s"}`
-            }
-            accent="amber"
-          />
-          <MetricCard
-            label="Logiciels"
-            value={softwareAvailable ? softwareTotal.toLocaleString("fr-FR") : "Indisponible"}
-            detail={softwareAvailable ? "Inventoriés" : "Inventaire non fourni"}
-          />
-          <MetricCard
-            label="Incidents actifs"
-            value={activeIncidents === null ? "Indisponible" : activeIncidents.toLocaleString("fr-FR")}
-            detail="Selon l’analyse NODEX"
-            accent={activeIncidents ? "red" : "green"}
-          />
-        </section>
-
-        <section className="priority-grid" aria-label="Alertes par priorité">
-          {alertCounts.map(({ priority, count }) => (
-            <button
-              aria-label={`Filtrer les alertes ${priority}`}
-              aria-pressed={selectedPriority === priority}
-              className={`priority-card priority-card--${priority.toLowerCase()}${selectedPriority === priority ? " is-active" : ""}`}
-              key={priority}
-              onClick={() => {
-                setSelectedPriority((current) =>
-                  current === priority ? null : priority,
-                );
-                setAlertPage(0);
-              }}
-              type="button"
-            >
-              <span>{priority}</span>
-              <strong>{data ? count : "—"}</strong>
-            </button>
+        <section className="overview-metrics" aria-label="État du serveur">
+          {[
+            { label: "Alertes P1", value: data ? p1Count.toLocaleString("fr-FR") : "—" },
+            { label: "Alertes P2", value: data ? p2Count.toLocaleString("fr-FR") : "—" },
+            {
+              label: "Incidents actifs",
+              value: activeIncidents === null ? "—" : activeIncidents.toLocaleString("fr-FR"),
+            },
+            { label: "CPU", value: data ? formatPercent(cpu) : "—" },
+            { label: "Mémoire", value: data ? formatPercent(memory) : "—" },
+            { label: "Stockage", value: data ? formatPercent(disk) : "—" },
+          ].map(({ label, value }) => (
+            <article className="overview-metric" key={label}>
+              <span>{label}</span>
+              <strong>{value}</strong>
+            </article>
           ))}
         </section>
 
-        <section className="incidents-panel" aria-labelledby="log-alerts-heading">
+        <div className="overview-lower-grid">
+        <section className="alert-workspace" aria-labelledby="log-alerts-heading">
           <div className="section-heading">
             <div>
               <p className="eyebrow">Journaux · dernière heure</p>
-              <h2 id="log-alerts-heading">Alertes</h2>
+              <h2 id="log-alerts-heading">Centre d’alertes</h2>
             </div>
             {data?.alerts ? (
               <span className="count-pill">
-                {filteredAlerts.length} alerte
-                {filteredAlerts.length === 1 ? "" : "s"}
-                {selectedPriority ? ` · ${selectedPriority}` : ""}
+                {logAlerts.length} alerte{logAlerts.length === 1 ? "" : "s"}
               </span>
             ) : null}
           </div>
+
           {data?.alerts_error ? (
             <p className="notice notice--error" role="alert">
               {data.alerts_error}
@@ -949,207 +1297,305 @@ export function Overview() {
             <p className="empty-state">
               Cette version de l’API ne fournit pas encore les alertes de journald.
             </p>
-          ) : filteredAlerts.length === 0 ? (
-            data.alerts_error ? null : (
-              <p className="empty-state">
-                {selectedPriority
-                  ? `Aucune alerte ${selectedPriority} détectée dans le journal de la dernière heure.`
-                  : "Aucune alerte détectée dans le journal de la dernière heure."}
-              </p>
-            )
+          ) : logAlerts.length === 0 ? (
+            <p className="empty-state">
+              Aucune alerte détectée dans le journal de la dernière heure.
+            </p>
           ) : (
-            <ul className="log-alert-list">
-              {pageAlerts.map((alert) => (
-                <li
-                  className={`log-alert log-alert--${alert.severity}`}
-                  key={alert.id}
-                >
-                  <div className="log-alert__heading">
-                    <span
-                      className={`severity-badge severity-badge--${alert.severity}`}
-                    >
-                      {`${alertPriority(alert)} · ${severityLabel(alert.severity)}`}
-                    </span>
-                    <time className="log-alert__date" dateTime={alert.date}>
-                      {formatTimestamp(alert.date)}
-                    </time>
-                    <span className="log-alert__count">
-                      {alert.count} événement{alert.count === 1 ? "" : "s"}
-                    </span>
+            <div className="alert-split-layout">
+              <section className="alert-list-panel" aria-label="Liste des alertes">
+                <div className="alert-list-panel__heading">
+                  <div>
+                    <p className="eyebrow">À examiner</p>
+                    <h3>Alertes détectées</h3>
                   </div>
-                  <h3>{alert.title}</h3>
-                  <p>
-                    <strong>Preuve masquée :</strong> {alert.evidence}
-                  </p>
-                  <p>
-                    <strong>Recommandation :</strong> {alert.recommendation}
-                  </p>
-                  {alert.investigation ? (
-                    <section className="log-alert__analysis">
-                      <strong>
-                        Enquête :{" "}
-                        {alert.investigation.status === "in_progress"
-                          ? "En cours"
-                          : alert.investigation.status === "completed"
-                            ? "Terminée"
-                            : "Échec"}
-                      </strong>
-                      <span>
-                        Outils utilisés :{" "}
-                        {alert.investigation.tools_used.length > 0
-                          ? alert.investigation.tools_used.join(", ")
-                          : "aucun"}
+                  <span>{logAlerts.length}</span>
+                </div>
+                <ul className="alert-select-list">
+                  {logAlerts.map((alert) => {
+                    const priority = alertPriority(alert);
+                    const investigationStatus = alert.investigation?.status;
+                    return (
+                      <li key={alert.id}>
+                        <button
+                          aria-pressed={selectedAlert?.id === alert.id}
+                          className={`alert-select-row${selectedAlert?.id === alert.id ? " is-selected" : ""}`}
+                          onClick={() => setSelectedAlertId(alert.id)}
+                          type="button"
+                        >
+                          <span
+                            className={`alert-priority-avatar alert-priority-avatar--${priority.toLowerCase()}`}
+                            aria-hidden="true"
+                          >
+                            {priority}
+                          </span>
+                          <span className="alert-select-row__content">
+                            <span className="alert-select-row__heading">
+                              <strong>{alert.title}</strong>
+                              <time dateTime={alert.date}>
+                                {formatTimestamp(alert.date)}
+                              </time>
+                            </span>
+                            <span className="alert-select-row__meta">
+                              {alert.count} événement{alert.count === 1 ? "" : "s"}
+                              <span
+                                className={`investigation-indicator${investigationStatus ? ` investigation-indicator--${investigationStatus}` : ""}`}
+                              >
+                                {investigationStatus === "in_progress"
+                                  ? "En cours"
+                                  : investigationStatus === "completed"
+                                    ? "Terminée"
+                                    : investigationStatus === "failed"
+                                      ? "Échec"
+                                      : "À examiner"}
+                              </span>
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+
+              {selectedAlert ? (
+                <article className="alert-detail-panel">
+                  <header className="alert-detail__header">
+                    <div className="alert-detail__identity">
+                      <span
+                        className={`alert-priority-avatar alert-priority-avatar--${alertPriority(selectedAlert).toLowerCase()}`}
+                        aria-hidden="true"
+                      >
+                        {alertPriority(selectedAlert)}
                       </span>
-                      {alert.investigation.report ? (
-                        <pre className="log-alert__investigation-report">
-                          {alert.investigation.report}
-                        </pre>
+                      <div>
+                        <p className="eyebrow">
+                          {severityLabel(selectedAlert.severity)} ·{" "}
+                          {selectedAlert.count} événement
+                          {selectedAlert.count === 1 ? "" : "s"}
+                        </p>
+                        <h2>{selectedAlert.title}</h2>
+                        <time dateTime={selectedAlert.date}>
+                          {formatTimestamp(selectedAlert.date)}
+                        </time>
+                      </div>
+                    </div>
+                    <div className="alert-detail__buttons">
+                      <button
+                        className="action-reject"
+                        type="button"
+                        disabled={
+                          !token.trim() ||
+                          investigationBusyAlertId !== null ||
+                          selectedAlert.investigation?.status === "in_progress" ||
+                          selectedAlert.investigation?.status === "completed"
+                        }
+                        title={!token.trim() ? "Connecte-toi à l’API avant de lancer une enquête." : undefined}
+                        onClick={() => void startInvestigation(selectedAlert)}
+                      >
+                        {investigationBusyAlertId === selectedAlert.id
+                          ? "En cours…"
+                          : selectedAlert.investigation?.status === "failed"
+                            ? "Réessayer l’enquête"
+                            : "Enquêter"}
+                      </button>
+                      <button
+                        className="action-approve"
+                        type="button"
+                        disabled={!token.trim()}
+                        title={!token.trim() ? "Connecte-toi à l’API pour discuter avec l’assistant." : undefined}
+                        onClick={() => {
+                          setChatAlertId(selectedAlert.id);
+                          setChatOpen(true);
+                        }}
+                      >
+                        Discuter
+                      </button>
+                      <button
+                        className="action-reject"
+                        type="button"
+                        disabled
+                        title="Cette opération n’est pas prise en charge par l’API."
+                      >
+                        Marquer comme résolue
+                      </button>
+                    </div>
+                  </header>
+                  <p className="alert-action-unavailable">
+                    La résolution manuelle n’est pas disponible : l’API ne
+                    propose pas cette action.
+                  </p>
+
+                  <div className="alert-bento-grid">
+                    <section className="bento-card">
+                      <p className="eyebrow">Signal détecté</p>
+                      <h3>Preuve source</h3>
+                      <p>{selectedAlert.evidence}</p>
+                    </section>
+                    <section className="bento-card">
+                      <p className="eyebrow">Prochaine étape</p>
+                      <h3>Recommandation</h3>
+                      <p>{selectedAlert.recommendation}</p>
+                    </section>
+                    <section className="bento-card bento-card--wide">
+                      <div className="bento-card__heading">
+                        <div>
+                          <p className="eyebrow">Analyse assistée</p>
+                          <h3>Enquête</h3>
+                        </div>
+                        <span
+                          className={`investigation-indicator${selectedAlert.investigation ? ` investigation-indicator--${selectedAlert.investigation.status}` : ""}`}
+                        >
+                          {selectedAlert.investigation?.status === "in_progress"
+                            ? "En cours"
+                            : selectedAlert.investigation?.status === "completed"
+                              ? "Terminée"
+                              : selectedAlert.investigation?.status === "failed"
+                                ? "Échec"
+                                : "Non lancée"}
+                        </span>
+                      </div>
+                      {selectedAlert.investigation ? (
+                        <>
+                          <p className="bento-card__tools">
+                            Outils utilisés :{" "}
+                            {selectedAlert.investigation.tools_used.length > 0
+                              ? selectedAlert.investigation.tools_used.join(", ")
+                              : "aucun"}
+                          </p>
+                          {selectedAlert.investigation.report ? (
+                            <pre className="log-alert__investigation-report">
+                              {selectedAlert.investigation.report}
+                            </pre>
+                          ) : (
+                            <p>
+                              {selectedAlert.investigation.status === "in_progress"
+                                ? "L’analyse est en cours. Le rapport apparaîtra ici."
+                                : "Aucun rapport n’a été fourni."}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <p>
+                          Lancez une enquête pour recueillir des preuves et établir
+                          une cause probable.
+                        </p>
+                      )}
+                      {investigationError?.alertId === selectedAlert.id ? (
+                        <p className="notice notice--error" role="alert">
+                          {investigationError.message}
+                        </p>
                       ) : null}
                     </section>
-                  ) : null}
-                  <button
-                    className="action-reject"
-                    type="button"
-                    disabled={
-                      investigationBusyAlertId !== null ||
-                      alert.investigation?.status === "in_progress" ||
-                      alert.investigation?.status === "completed"
-                    }
-                    onClick={() => void startInvestigation(alert)}
-                  >
-                    {investigationBusyAlertId === alert.id
-                      ? "En cours…"
-                      : alert.investigation?.status === "failed"
-                        ? "Réessayer l’enquête"
-                        : "Enquêter"}
-                  </button>
-                  {investigationError?.alertId === alert.id ? (
-                    <p className="notice notice--error" role="alert">
-                      {investigationError.message}
-                    </p>
-                  ) : null}
-                  <button
-                    className="action-reject"
-                    type="button"
-                    onClick={() => {
-                      setChatAlertId(alert.id);
-                      setChatOpen(true);
-                    }}
-                  >
-                    Discuter
-                  </button>
-                  {alert.action ? (
-                    <div className="action-proposal">
-                      <p className="action-proposal__command">
-                        <strong>Commande autorisée :</strong>{" "}
-                        <code>{alert.action.command}</code>
-                      </p>
-                      <div className="action-proposal__buttons">
-                        <button
-                          className="action-approve"
-                          type="button"
-                          disabled={loading}
-                          onClick={() => void decideAction(alert, "approve")}
-                        >
-                          {actionBusyProposalId === alert.action.proposal_id
-                            ? "Traitement…"
-                            : "Valider"}
-                        </button>
-                        <button
-                          className="action-reject"
-                          type="button"
-                          disabled={loading}
-                          onClick={() => void decideAction(alert, "reject")}
-                        >
-                          Refuser
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                  {alert.ssh_actions?.map((action) => (
-                    <div className="action-proposal" key={action.proposal_id}>
-                      <p className="action-proposal__command">
-                        <strong>{action.label} :</strong> {action.target}
-                      </p>
-                      {action.warning ? (
-                        <p className="notice">{action.warning}</p>
+                    <section className="bento-card bento-card--wide">
+                      <p className="eyebrow">Validation requise</p>
+                      <h3>Actions proposées</h3>
+                      {selectedAlert.action ? (
+                        <div className="action-proposal">
+                          <p className="action-proposal__command">
+                            <strong>Commande autorisée :</strong>{" "}
+                            <code>{selectedAlert.action.command}</code>
+                          </p>
+                          <div className="action-proposal__buttons">
+                            <button
+                              className="action-approve"
+                              type="button"
+                              disabled={loading || !token.trim()}
+                              onClick={() => void decideAction(selectedAlert, "approve")}
+                            >
+                              {actionBusyProposalId === selectedAlert.action.proposal_id
+                                ? "Traitement…"
+                                : "Valider"}
+                            </button>
+                            <button
+                              className="action-reject"
+                              type="button"
+                              disabled={loading || !token.trim()}
+                              onClick={() => void decideAction(selectedAlert, "reject")}
+                            >
+                              Refuser
+                            </button>
+                          </div>
+                        </div>
                       ) : null}
-                      <div className="action-proposal__buttons">
-                        <button
-                          className="action-approve"
-                          type="button"
-                          disabled={loading}
-                          onClick={() =>
-                            void decideAction(
-                              alert,
-                              "approve",
-                              action.proposal_id,
-                            )
-                          }
-                        >
-                          {actionBusyProposalId === action.proposal_id
-                            ? "Traitement…"
-                            : "Valider"}
-                        </button>
-                        <button
-                          className="action-reject"
-                          type="button"
-                          disabled={loading}
-                          onClick={() =>
-                            void decideAction(
-                              alert,
-                              "reject",
-                              action.proposal_id,
-                            )
-                          }
-                        >
-                          Refuser
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                  {alert.ssh_action_unavailable?.map((message) => (
-                    <p className="notice" key={message}>
-                      Action non disponible : {message}
+                      {selectedAlert.ssh_actions?.map((action) => (
+                        <div className="action-proposal" key={action.proposal_id}>
+                          <p className="action-proposal__command">
+                            <strong>{action.label} :</strong> {action.target}
+                          </p>
+                          {action.warning ? (
+                            <p className="notice">{action.warning}</p>
+                          ) : null}
+                          <div className="action-proposal__buttons">
+                            <button
+                              className="action-approve"
+                              type="button"
+                              disabled={loading || !token.trim()}
+                              onClick={() =>
+                                void decideAction(
+                                  selectedAlert,
+                                  "approve",
+                                  action.proposal_id,
+                                )
+                              }
+                            >
+                              {actionBusyProposalId === action.proposal_id
+                                ? "Traitement…"
+                                : "Valider"}
+                            </button>
+                            <button
+                              className="action-reject"
+                              type="button"
+                              disabled={loading || !token.trim()}
+                              onClick={() =>
+                                void decideAction(
+                                  selectedAlert,
+                                  "reject",
+                                  action.proposal_id,
+                                )
+                              }
+                            >
+                              Refuser
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      {selectedAlert.ssh_action_unavailable?.map((message) => (
+                        <p className="notice" key={message}>
+                          Action non disponible : {message}
+                        </p>
+                      ))}
+                      {!selectedAlert.action &&
+                      !selectedAlert.ssh_actions?.length &&
+                      !selectedAlert.ssh_action_unavailable?.length ? (
+                        <>
+                          <p>Aucune action n’est proposée par l’API pour cette alerte.</p>
+                          <div className="action-proposal__buttons">
+                            <button className="action-approve" type="button" disabled>
+                              Valider
+                            </button>
+                            <button className="action-reject" type="button" disabled>
+                              Refuser
+                            </button>
+                          </div>
+                        </>
+                      ) : null}
+                    </section>
+                  </div>
+                  {actionError ? (
+                    <p className="notice notice--error" role="alert">
+                      {actionError}
                     </p>
-                  ))}
-                </li>
-              ))}
-            </ul>
+                  ) : null}
+                  {actionNotice ? (
+                    <p className="updated-at" role="status">
+                      {actionNotice}
+                    </p>
+                  ) : null}
+                </article>
+              ) : null}
+            </div>
           )}
-          {filteredAlerts.length > 0 ? (
-            <nav className="alert-pagination" aria-label="Pages des alertes">
-              <span>
-                {firstVisibleAlert}–{lastVisibleAlert} sur {filteredAlerts.length}
-              </span>
-              <div>
-                <button
-                  type="button"
-                  disabled={currentAlertPage === 0}
-                  onClick={() => setAlertPage(currentAlertPage - 1)}
-                >
-                  Précédent
-                </button>
-                <button
-                  type="button"
-                  disabled={currentAlertPage >= alertPageCount - 1}
-                  onClick={() => setAlertPage(currentAlertPage + 1)}
-                >
-                  Suivant
-                </button>
-              </div>
-            </nav>
-          ) : null}
-          {actionError ? (
-            <p className="notice notice--error" role="alert">
-              {actionError}
-            </p>
-          ) : null}
-          {actionNotice ? (
-            <p className="updated-at" role="status">
-              {actionNotice}
-            </p>
-          ) : null}
           {data?.action_history && data.action_history.length > 0 ? (
             <div className="action-history">
               <h3>Historique des actions</h3>
@@ -1166,82 +1612,24 @@ export function Overview() {
           ) : null}
         </section>
 
-        <section className="incidents-panel" aria-labelledby="incidents-heading">
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow">Analyse</p>
-              <h2 id="incidents-heading">Incidents</h2>
-            </div>
-            {incidents ? (
-              <span className="count-pill">{incidents.length} au total</span>
-            ) : null}
-          </div>
-          {!incidents ? (
-            <p className="empty-state">
-              Les incidents seront affichés après une réponse valide de l’API.
-            </p>
-          ) : incidents.length === 0 ? (
-            <p className="empty-state">Aucun incident rapporté par l’API.</p>
-          ) : (
-            <ul className="incident-list">
-              {incidents.slice(0, 6).map((incident, index) => (
-                <li
-                  className="incident-row"
-                  key={incident.id ?? `${incident.type ?? "incident"}-${index}`}
-                >
-                  <span
-                    className={`incident-indicator incident-indicator--${incident.severity === "critical" ? "critical" : "normal"}`}
-                    aria-hidden="true"
-                  />
-                  <span className="incident-row__name">
-                    {incident.title ?? incident.type ?? "Intitulé non fourni"}
-                  </span>
-                  <span className="incident-row__status">
-                    {incident.status === "active" ? "Actif" : incident.status ?? "Statut non fourni"}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
+        {assistantPanel}
+        </div>
       </main>
         )}
       </div>
-      {chatOpen ? (
-        <Assistant
-          token={token.trim()}
-          alertId={chatAlertId}
-          alertTitle={chatAlert?.title}
-          onClose={() => setChatOpen(false)}
-          onActionCompleted={() => void refreshStatus(token.trim())}
-        />
-      ) : (
+      {!assistantOpen ? (
         <button
           className="chat-launcher"
           type="button"
           aria-label="Ouvrir l’assistant"
           onClick={() => {
             setChatAlertId(null);
-            setChatOpen(true);
+            setActiveAssistantOpen(true);
           }}
         >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            width="22"
-            height="22"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <rect x="4" y="7" width="16" height="13" rx="4" />
-            <path d="M9 7V5a3 3 0 0 1 6 0v2M8 13h.01M16 13h.01M9 17h6M2 12v3M22 12v3" />
-          </svg>
+          <img src={assistantLogo} alt="" />
         </button>
-      )}
+      ) : null}
     </div>
   );
 }

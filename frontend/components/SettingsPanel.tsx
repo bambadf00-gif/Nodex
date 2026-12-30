@@ -28,6 +28,7 @@ export type RuntimeSettingsUpdate = {
 
 type SettingsPanelProps = {
   apiToken: string;
+  connected: boolean;
   settings: ServerSettings | null;
   saving: boolean;
   message: string;
@@ -39,6 +40,7 @@ type SettingsPanelProps = {
 
 export function SettingsPanel({
   apiToken,
+  connected,
   settings,
   saving,
   message,
@@ -52,6 +54,7 @@ export function SettingsPanel({
   const [llmApiKeys, setLlmApiKeys] = useState("");
   const [telegramToken, setTelegramToken] = useState("");
   const [adminUserId, setAdminUserId] = useState("");
+  const [apiTokenDraft, setApiTokenDraft] = useState("");
   const [clearLlmApiKey, setClearLlmApiKey] = useState(false);
   const [clearTelegramToken, setClearTelegramToken] = useState(false);
 
@@ -95,6 +98,7 @@ export function SettingsPanel({
       telegram_admin_user_id: adminUserId.trim(),
     });
     if (!saved) return;
+    setApiTokenDraft("");
     setLlmApiKeys("");
     setTelegramToken("");
     setClearLlmApiKey(false);
@@ -104,47 +108,48 @@ export function SettingsPanel({
   return (
     <main className="settings-page">
       <header className="settings-page__intro">
-        <p className="eyebrow">Configuration</p>
-        <h2>Paramètres du serveur</h2>
-        <p>
-          Les clés LLM et le token Telegram sont gardés dans SQLite sur le
-          serveur et ne sont jamais renvoyés par l’API. La base les stocke en
-          clair : protège son fichier et ses sauvegardes.
-        </p>
-        <p className="settings-page__warning">
-          Utilise cette page sur un réseau privé de confiance; préfère HTTPS
-          avant d’y saisir des secrets.
-        </p>
+        <h2>Paramètres</h2>
       </header>
 
-      <section className="settings-card" aria-labelledby="api-settings-heading">
+      <section
+        className="settings-card settings-card--connection"
+        aria-labelledby="api-settings-heading"
+      >
         <div className="settings-card__heading">
-          <div className="settings-card__icon" aria-hidden="true">
-            API
-          </div>
-          <div>
-            <h3 id="api-settings-heading">Connexion NODEX</h3>
-            <p>
-              Jeton d’accès API mémorisé dans le stockage local de ce navigateur.
-            </p>
-          </div>
+          <h3 id="api-settings-heading">Connexion Nodex</h3>
+          <span
+            className={`settings-status${connected ? " is-ready" : ""}`}
+            role="status"
+          >
+            {connected ? "Connecté" : "Non connecté"}
+          </span>
         </div>
         <div className="settings-api-row">
           <label className="token-field">
-            <span>Jeton API NODEX</span>
+            <span>Jeton API Nodex</span>
             <input
               type="password"
-              value={apiToken}
-              onChange={(event) => onApiTokenChange(event.target.value)}
+              value={apiTokenDraft}
+              onChange={(event) => {
+                setApiTokenDraft(event.target.value);
+                onApiTokenChange(event.target.value);
+              }}
               autoComplete="off"
               spellCheck={false}
-              placeholder="Saisis le jeton du backend"
+              placeholder={
+                apiToken
+                  ? "Jeton mémorisé · laisser vide pour le conserver"
+                  : "Saisis le jeton du backend"
+              }
             />
           </label>
           <button
             className="refresh-button"
             type="button"
-            onClick={onConnect}
+            onClick={() => {
+              onConnect();
+              setApiTokenDraft("");
+            }}
             disabled={!apiToken.trim()}
           >
             Connecter
@@ -153,21 +158,22 @@ export function SettingsPanel({
       </section>
 
       <form className="settings-form" onSubmit={(event) => void submit(event)}>
-        <section className="settings-card" aria-labelledby="llm-settings-heading">
+        <section
+          className="settings-card settings-card--agent"
+          aria-labelledby="llm-settings-heading"
+        >
           <div className="settings-card__heading">
-            <div className="settings-card__icon" aria-hidden="true">
-              AI
-            </div>
-            <div>
-              <h3 id="llm-settings-heading">Agent IA</h3>
-              <p>
-                Choisis le fournisseur et un modèle compatible. L’URL est
-                configurée automatiquement.{" "}
-                {settings?.agent_configured
-                  ? "L’agent est configuré."
-                  : "Ajoute une clé API pour le fournisseur choisi."}
-              </p>
-            </div>
+            <h3 id="llm-settings-heading">Agent IA</h3>
+            <span
+              className={`settings-status${settings?.agent_configured ? " is-ready" : ""}`}
+              role="status"
+            >
+              {settings
+                ? settings.agent_configured
+                  ? "Configuré"
+                  : "À configurer"
+                : "En attente"}
+            </span>
           </div>
           <div className="settings-fields">
             <label className="token-field">
@@ -198,10 +204,10 @@ export function SettingsPanel({
             </label>
             <label className="token-field settings-fields__wide">
               <span>
-                Clés API {llmProvider === "gemini" ? "Gemini" : "Groq"} (une par ligne){" "}
+                Clés API
                 {apiKeyCount > 0
-                  ? `(${apiKeyCount} enregistrée${apiKeyCount === 1 ? "" : "s"})`
-                  : ""}
+                  ? ` (${apiKeyCount} enregistrées, une par ligne)`
+                  : " (une par ligne)"}
               </span>
               <textarea
                 rows={4}
@@ -213,16 +219,11 @@ export function SettingsPanel({
                 autoComplete="new-password"
                 placeholder={
                   apiKeyCount > 0
-                    ? "Laisser vide pour conserver les clés; saisir une clé par ligne pour les remplacer"
+                    ? "Laisser vide pour conserver les clés"
                     : `Saisis une clé API ${llmProvider === "gemini" ? "Gemini" : "Groq"} par ligne`
                 }
               />
             </label>
-            <p className="settings-fields__wide">
-              Jusqu’à 10 clés pour ce fournisseur. NODEX essaie la suivante
-              si la clé est refusée ou si sa limite/quota est atteint. Les clés
-              de Gemini et Groq sont conservées séparément.
-            </p>
             {apiKeyCount > 0 ? (
               <label className="settings-clear">
                 <input
@@ -230,34 +231,31 @@ export function SettingsPanel({
                   checked={clearLlmApiKey}
                   onChange={(event) => setClearLlmApiKey(event.target.checked)}
                 />
-                Effacer toutes les clés API enregistrées dans SQLite
+                Effacer toutes les clés
               </label>
             ) : null}
           </div>
         </section>
 
-        <section className="settings-card" aria-labelledby="telegram-settings-heading">
+        <section
+          className="settings-card settings-card--telegram"
+          aria-labelledby="telegram-settings-heading"
+        >
           <div className="settings-card__heading">
-            <div className="settings-card__icon" aria-hidden="true">
-              TG
-            </div>
-            <div>
-              <h3 id="telegram-settings-heading">Notifications Telegram</h3>
-              <p>
-                {settings?.telegram_bot_token_configured
-                  ? "Le bot est configuré et surveille les alertes P1/P2."
-                  : "Ajoute le token du bot pour activer les notifications."}
-              </p>
-            </div>
+            <h3 id="telegram-settings-heading">Notifications Telegram</h3>
+            <span
+              className={`settings-status${settings?.telegram_bot_token_configured ? " is-ready" : ""}`}
+            >
+              {settings
+                ? settings.telegram_bot_token_configured
+                  ? "Alertes P1 et P2"
+                  : "À configurer"
+                : "En attente"}
+            </span>
           </div>
           <div className="settings-fields">
             <label className="token-field">
-              <span>
-                Token du bot{" "}
-                {settings?.telegram_bot_token_configured
-                  ? "(déjà configuré)"
-                  : ""}
-              </span>
+              <span>Token du bot</span>
               <input
                 type="password"
                 value={telegramToken}
@@ -268,7 +266,7 @@ export function SettingsPanel({
                 autoComplete="new-password"
                 placeholder={
                   settings?.telegram_bot_token_configured
-                    ? "Laisser vide pour conserver le token"
+                    ? "Déjà configuré · laisser vide pour conserver"
                     : "Saisis le token donné par BotFather"
                 }
               />
@@ -292,12 +290,16 @@ export function SettingsPanel({
                     setClearTelegramToken(event.target.checked)
                   }
                 />
-                Effacer le token Telegram enregistré dans SQLite
+                Effacer le token
               </label>
             ) : null}
           </div>
         </section>
 
+        <p className="settings-security-note">
+          Les clés et le token sont stockés en clair dans SQLite : protège la
+          base et ses sauvegardes, et utilise HTTPS.
+        </p>
         {error ? (
           <p className="notice notice--error" role="alert">
             {error}

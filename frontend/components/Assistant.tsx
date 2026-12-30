@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
 
+const assistantLogo = new URL(
+  "../asssets/nodex-assistant.svg",
+  import.meta.url,
+).href;
+
 type ChatMessage = {
   id: number;
   role: "user" | "assistant";
@@ -78,7 +83,13 @@ export function Assistant({
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (!token.trim()) {
+      setError("Connecte le serveur dans Paramètres pour utiliser l’assistant.");
+      return;
+    }
+
     let active = true;
+    setError("");
     void fetch("/api/chat/history", {
       headers: { Authorization: `Bearer ${token}` },
     })
@@ -182,13 +193,18 @@ export function Assistant({
   return (
     <aside className="chat-panel" aria-label="Discussion NODEX">
       <header className="chat-panel__header">
-        <div>
-          <h2>Assistant NODEX</h2>
-          <p>
-            {alertTitle
-              ? `Contexte : ${alertTitle}`
-              : "État du serveur et alertes masquées"}
-          </p>
+        <div className="chat-panel__identity">
+          <span className="chat-panel__avatar" aria-hidden="true">
+            <img src={assistantLogo} alt="" />
+          </span>
+          <div>
+            <h2>Assistant IA</h2>
+            <p>
+              {alertTitle
+                ? `Contexte : ${alertTitle}`
+                : "État du serveur et alertes masquées"}
+            </p>
+          </div>
         </div>
         <button type="button" onClick={onClose} aria-label="Fermer la discussion">
           ×
@@ -225,7 +241,16 @@ export function Assistant({
             ) : null}
           </p>
         ))}
-        {busy ? <p className="chat-panel__intro">Réponse en cours…</p> : null}
+        {busy ? (
+          <div className="assistant-typing" role="status">
+            <span>NODEX prépare sa réponse</span>
+            <span className="assistant-typing__dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          </div>
+        ) : null}
       </div>
       {error ? <p className="notice notice--error">{error}</p> : null}
       {messages.length > 0 ? (
@@ -250,9 +275,13 @@ export function Assistant({
           onChange={(event) => setDraft(event.target.value)}
           placeholder="Écris ta question…"
           aria-label="Question à l’agent"
-          disabled={busy}
+          disabled={!token.trim() || busy}
         />
-        <button type="submit" disabled={busy || !draft.trim()}>
+        <button
+          type="submit"
+          disabled={!token.trim() || busy || !draft.trim()}
+          title={!token.trim() ? "Connecte le serveur pour envoyer une question." : undefined}
+        >
           Envoyer
         </button>
       </form>
