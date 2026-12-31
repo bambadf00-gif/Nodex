@@ -951,6 +951,7 @@ def test_chat_uses_masked_server_context_and_fixed_system_instructions(
         tool["function"]["name"] for tool in request_payload["tools"]
     ] == [
         "get_status",
+        "check_ip_blocked",
         "get_network_diagnostics",
         "get_dhcp_diagnostics",
         "get_dns_diagnostics",
@@ -964,6 +965,28 @@ def test_chat_uses_masked_server_context_and_fixed_system_instructions(
         "get_top_processes",
     ]
     assert captured["timeout"] == 30
+
+
+def test_chat_ip_block_check_is_read_only(monkeypatch):
+    calls = []
+
+    def fake_helper(arguments, **_kwargs):
+        calls.append(arguments)
+        return "success", "blocked:nftables"
+
+    monkeypatch.setattr(main, "_run_linux_helper", fake_helper)
+    result = main._execute_chat_tool(
+        "check_ip_blocked",
+        {"source_ip": "192.168.85.1"},
+        {},
+    )
+    assert result == {
+        "source_ip": "192.168.85.1",
+        "status": "blocked",
+        "firewall": "nftables",
+        "scope": "SSH port 22",
+    }
+    assert calls == [["check-ssh-ip", "--source-ip", "192.168.85.1"]]
 
 
 def test_chat_memory_is_reused_bounded_and_clearable(monkeypatch):

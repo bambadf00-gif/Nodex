@@ -285,6 +285,27 @@ _CHAT_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "check_ip_blocked",
+            "description": (
+                "Vérifier dans le pare-feu local si une adresse IP est "
+                "actuellement bloquée sur SSH/port 22. Lecture seule."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "source_ip": {
+                        "type": "string",
+                        "description": "Adresse IPv4 ou IPv6 à vérifier.",
+                    }
+                },
+                "required": ["source_ip"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_network_diagnostics",
             "description": (
                 "Lire le dernier diagnostic réseau en lecture seule: interfaces, "
@@ -1989,6 +2010,29 @@ def _execute_chat_tool(name, arguments, context):
         if name == "get_service_status":
             return _get_service_status(service)
         return _get_service_logs(service)
+    if name == "check_ip_blocked":
+        if set(arguments) != {"source_ip"}:
+            return {"error": "Adresse IP invalide."}
+        source_ip = arguments["source_ip"]
+        try:
+            ipaddress.ip_address(source_ip)
+        except ValueError:
+            return {"error": "Adresse IP invalide."}
+        status, result = _run_linux_helper(
+            ["check-ssh-ip", "--source-ip", source_ip],
+            timeout=15,
+        )
+        if status != "success":
+            return {"error": result}
+        state, separator, firewall = result.partition(":")
+        if separator != ":" or state not in ("blocked", "not_blocked"):
+            return {"error": "Résultat du pare-feu non confirmé."}
+        return {
+            "source_ip": source_ip,
+            "status": state,
+            "firewall": firewall,
+            "scope": "SSH port 22",
+        }
     if arguments != {}:
         return {"error": "Cet outil n'accepte aucun paramètre."}
     if name == "get_status":

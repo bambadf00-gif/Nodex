@@ -345,6 +345,96 @@ def _nft_block(address):
     return "IP bloquée par nftables pendant 2 minutes."
 
 
+def _nft_ip_blocked(address):
+    nft = next(
+        (
+            path
+            for path in ("/usr/sbin/nft", "/usr/bin/nft")
+            if os.path.isfile(path)
+        ),
+        None,
+    )
+    if nft is None:
+        raise HelperError("nftables est indisponible.")
+    family, table = _NFT_TABLE
+    full_ruleset = _run([nft, "list", "ruleset"])
+    if full_ruleset.returncode != 0:
+        raise HelperError("Impossible de lire les règles nftables.")
+    address_pattern = re.compile(
+        r"(?<![0-9A-Fa-f:.])"
+        + re.escape(str(address))
+        + r"(?![0-9A-Fa-f:.])"
+    )
+    direct_rule = re.compile(
+        r"\b(?:ip|ip6)\s+saddr\s+"
+        + re.escape(str(address))
+        + r"\s+tcp\s+dport\s+(?:22|ssh)\s+drop\b"
+    )
+    if direct_rule.search(full_ruleset.stdout.casefold()):
+        return "blocked"
+    table_result = _run([nft, "list", "table", family, table])
+    if table_result.returncode != 0:
+        return "not_blocked"
+    ruleset = table_result.stdout.casefold()
+    required = (
+        "blocked_v4",
+        "blocked_v6",
+        "hook input",
+        "ip saddr @blocked_v4 tcp dport 22 drop",
+        "ip6 saddr @blocked_v6 tcp dport 22 drop",
+    )
+    if not all(token in ruleset for token in required):
+        raise HelperError("La table nftables réservée à NODEX est incompatible.")
+    set_name = "blocked_v4" if address.version == 4 else "blocked_v6"
+    set_result = _run([nft, "list", "set", family, table, set_name])
+    if set_result.returncode != 0:
+        raise HelperError("Impossible de lire l’ensemble nftables NODEX.")
+    return "blocked" if address_pattern.search(set_result.stdout) else "not_blocked"
+
+
+def _ufw_ip_blocked(address):
+    iptables_name = "iptables" if address.version == 4 else "ip6tables"
+    iptables = next(
+        (
+            path
+            for path in (
+                f"/usr/sbin/{iptables_name}",
+                f"/usr/bin/{iptables_name}",
+            )
+            if os.path.isfile(path)
+        ),
+        None,
+    )
+    if iptables is None:
+        raise HelperError("iptables est indisponible.")
+    rules = _run([iptables, "-w", "-S", "INPUT"])
+    if rules.returncode != 0:
+        raise HelperError("Impossible de lire les règles iptables.")
+    source = str(address)
+    for rule in rules.stdout.splitlines():
+        parts = rule.split()
+        if (
+            "-s" in parts
+            and parts[parts.index("-s") + 1].split("/", 1)[0] == source
+            and "--dport" in parts
+            and parts[parts.index("--dport") + 1] == "22"
+            and "-j" in parts
+            and parts[parts.index("-j") + 1] == "DROP"
+        ):
+            return "blocked"
+    return "not_blocked"
+
+
+def check_ssh_ip(source_ip):
+    address = _validated_ip(source_ip)
+    firewall = detect_firewall()
+    if firewall == "nftables":
+        return _nft_ip_blocked(address) + ":nftables"
+    if firewall == "ufw":
+        return _ufw_ip_blocked(address) + ":ufw"
+    raise HelperError("Aucun pare-feu SSH pris en charge n’est actif.")
+
+
 def block_ssh_ip(source_ip):
     address = _validated_ip(source_ip)
     firewall = detect_firewall()
@@ -551,6 +641,8 @@ def _parser():
 
     block = subparsers.add_parser("block-ssh-ip")
     block.add_argument("--source-ip", required=True)
+    check = subparsers.add_parser("check-ssh-ip")
+    check.add_argument("--source-ip", required=True)
 
     lock = subparsers.add_parser("lock-password")
     lock.add_argument("--username", required=True)
@@ -591,6 +683,8 @@ def _dispatch(arguments):
         )
     if arguments.action == "block-ssh-ip":
         return block_ssh_ip(arguments.source_ip)
+    if arguments.action == "check-ssh-ip":
+        return check_ssh_ip(arguments.source_ip)
     if arguments.action == "lock-password":
         return lock_password(arguments.username)
     if arguments.action == "reconfigure-interface":
