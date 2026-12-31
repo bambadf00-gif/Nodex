@@ -44,8 +44,14 @@ from backend.app import linux_action_helper
 from backend.app.log_alerts import JournalUnavailable, collect_log_alerts
 from backend.app.services.agent_gateway import AgentGateway
 from backend.app.services.action_control import validate_action_request
-from backend.app.services.history_service import HistoryService
+from backend.app.services.chat_memory_repository import ChatMemoryRepository
+from backend.app.services.settings_repository import SettingsRepository
 from backend.app.services.action_service import ActionService
+from backend.app.services.chat_tools_service import ChatToolsService
+from backend.app.services.telegram_service import (
+    TelegramService,
+    TelegramUnavailable,
+)
 from nodex_engine.analysis import analyze_report
 from nodex_engine.collector.processes import collect_processes_info
 from nodex_engine.processing import collect_data_report
@@ -194,11 +200,12 @@ _AGENT_ANALYSIS_WINDOW_SECONDS = 3600
 _NETWORK_CHECK_INTERVAL_SECONDS = 30
 _CHAT_MEMORY_LIMIT = 200
 _CHAT_MEMORY_MESSAGE_LENGTH = 4000
-history_service = HistoryService(
+chat_memory_repository = ChatMemoryRepository(
     app_state=app.state,
     chat_limit=_CHAT_MEMORY_LIMIT,
     chat_message_length=_CHAT_MEMORY_MESSAGE_LENGTH,
 )
+settings_repository = SettingsRepository()
 action_service = ActionService(
     app_state=app.state,
     history_limit=_ACTION_HISTORY_LIMIT,
@@ -593,10 +600,6 @@ def _safe_runtime_settings():
         "telegram_admin_user_id": _configured_value("telegram_admin_user_id"),
         "agent_configured": _agent_is_configured(),
     }
-
-
-class TelegramUnavailable(RuntimeError):
-    """Raised when the Telegram Bot API cannot be reached."""
 
 
 def _monitored_services():
@@ -1604,15 +1607,15 @@ def _safe_tool_alert(alert):
 
 
 def _chat_memory_path():
-    return history_service.chat_memory_path()
+    return chat_memory_repository.path()
 
 
 def _runtime_settings_path():
-    return history_service.runtime_settings_path()
+    return settings_repository.path()
 
 
 def _runtime_settings_connection():
-    return history_service.runtime_settings_connection()
+    return settings_repository.connection()
 
 
 _PERSISTED_SETTING_NAMES = (
@@ -1779,19 +1782,19 @@ def _active_llm_api_key_index(key_count):
 
 
 def _chat_memory_connection():
-    return history_service.chat_memory_connection()
+    return chat_memory_repository.connection()
 
 
 def _get_chat_memory():
-    return history_service.get_chat_memory()
+    return chat_memory_repository.get()
 
 
 def _save_chat_exchange(user_message, assistant_message):
-    history_service.save_chat_exchange(user_message, assistant_message)
+    chat_memory_repository.save_exchange(user_message, assistant_message)
 
 
 def _clear_chat_memory():
-    history_service.clear_chat_memory()
+    chat_memory_repository.clear()
 
 
 _INVESTIGATION_IP_PATTERN = re.compile(
@@ -2014,258 +2017,43 @@ def _get_top_processes():
     }
 
 
+def _chat_tools_service():
+    return ChatToolsService(
+        get_service_status=_get_service_status,
+        get_service_logs=_get_service_logs,
+        is_monitored_service=_is_monitored_service,
+        get_listening_ports=_get_listening_ports,
+        get_recent_connections=_get_recent_connections,
+        get_top_processes=_get_top_processes,
+        safe_tool_alert=_safe_tool_alert,
+        run_linux_helper=_run_linux_helper,
+        collect_data_report=collect_data_report,
+        run_network_diagnostics=run_network_diagnostics,
+        dns_monitor=app.state.dns_monitor,
+        performance_monitor=app.state.performance_monitor,
+        api_network_interface=_api_network_interface,
+    )
+
+
 def _execute_chat_tool(name, arguments, context):
-    if not isinstance(arguments, dict):
-        return {"error": "Paramètres d'outil invalides."}
-    service_tools = ("get_service_status", "get_service_logs")
-    if name in service_tools:
-        if set(arguments) != {"service"}:
-            return {"error": "Paramètres de service invalides."}
-        service = arguments["service"]
-        if not _is_monitored_service(service):
-            return {"error": "Service non autorisé."}
-        if name == "get_service_status":
-            return _get_service_status(service)
-        return _get_service_logs(service)
-    if name == "check_ip_blocked":
-        if set(arguments) != {"source_ip"}:
-            return {"error": "Adresse IP invalide."}
-        source_ip = arguments["source_ip"]
-        try:
-            ipaddress.ip_address(source_ip)
-        except ValueError:
-            return {"error": "Adresse IP invalide."}
-        status, result = _run_linux_helper(
-            ["check-ssh-ip", "--source-ip", source_ip],
-            timeout=15,
-        )
-        if status != "success":
-            return {"error": result}
-        state, separator, firewall = result.partition(":")
-        if separator != ":" or state not in ("blocked", "not_blocked"):
-            return {"error": "Résultat du pare-feu non confirmé."}
-        return {
-            "source_ip": source_ip,
-            "status": state,
-            "firewall": firewall,
-            "scope": "SSH port 22",
-        }
-    if arguments != {}:
-        return {"error": "Cet outil n'accepte aucun paramètre."}
-    if name == "get_status":
-        metrics = context.get("metrics", {})
-        if not isinstance(metrics, dict):
-            metrics = {}
-        safe_metrics = {
-            key: value
-            for key, value in metrics.items()
-            if key
-            in (
-                "cpu_usage_percent",
-                "ram_usage_percent",
-                "disk_usage_percent",
-            )
-            and (value is None or isinstance(value, (int, float)))
-        }
-        incidents = context.get("incidents", [])
-        return {
-            "timestamp": context.get("timestamp"),
-            "simulation": context.get("simulation"),
-            "metrics": safe_metrics,
-            "incidents": [
-                {
-                    key: incident[key]
-                    for key in ("id", "type", "severity", "status", "title")
-                    if key in incident
-                }
-                for incident in incidents
-                if isinstance(incident, dict)
-            ][:10],
-        }
-    if name == "get_network_diagnostics":
-        diagnostics = context.get("network_diagnostics")
-        if not isinstance(diagnostics, dict):
-            return {"diagnostics": None}
-        safe_diagnoses = []
-        for diagnosis in diagnostics.get("diagnoses", [])[:10]:
-            if not isinstance(diagnosis, dict):
-                continue
-            interface = diagnosis.get("interface")
-            gateway = diagnosis.get("gateway")
-            safe_diagnoses.append(
-                {
-                    "interface": (
-                        {
-                            "name": interface.get("name"),
-                            "is_up": interface.get("is_up"),
-                            "ipv4": interface.get("ipv4"),
-                            "mac_address": interface.get("mac_address"),
-                            "gateway": interface.get("gateway"),
-                        }
-                        if isinstance(interface, dict)
-                        else None
-                    ),
-                    "gateway_test": (
-                        {
-                            "reachable": gateway.get("reachable"),
-                            "packet_loss_percent": gateway.get("packet_loss_percent"),
-                            "latency_avg_ms": gateway.get("latency_avg_ms"),
-                        }
-                        if isinstance(gateway, dict)
-                        else None
-                    ),
-                    "internet": [
-                        {
-                            "destination": result.get("destination"),
-                            "reachable": result.get("reachable"),
-                            "packet_loss_percent": result.get("packet_loss_percent"),
-                            "latency_avg_ms": result.get("latency_avg_ms"),
-                        }
-                        for result in diagnosis.get("internet", [])[:4]
-                        if isinstance(result, dict)
-                    ],
-                    "dns": diagnosis.get("dns"),
-                    "priority": diagnosis.get("priority"),
-                    "cause": diagnosis.get("cause"),
-                    "confidence": diagnosis.get("confidence"),
-                    "solution": diagnosis.get("solution"),
-                }
-            )
-        return {
-            "timestamp": diagnostics.get("timestamp"),
-            "diagnoses": safe_diagnoses,
-        }
-    if name == "get_dhcp_diagnostics":
-        diagnostics = context.get("network_diagnostics")
-        if not isinstance(diagnostics, dict):
-            return {"dhcp": None}
-        dhcp_diagnoses = []
-        for diagnosis in diagnostics.get("diagnoses", [])[:10]:
-            if not isinstance(diagnosis, dict) or diagnosis.get("kind") != "dhcp":
-                continue
-            dhcp = diagnosis.get("dhcp")
-            dhcp_diagnoses.append(
-                {
-                    "interface": diagnosis.get("interface", {}).get("name"),
-                    "manager": dhcp.get("manager") if isinstance(dhcp, dict) else None,
-                    "addresses": dhcp.get("addresses") if isinstance(dhcp, dict) else [],
-                    "gateway": dhcp.get("gateway") if isinstance(dhcp, dict) else None,
-                    "dns_configured": dhcp.get("dns_configured") if isinstance(dhcp, dict) else None,
-                    "lease": dhcp.get("lease") if isinstance(dhcp, dict) else {},
-                    "servers": (
-                        dhcp.get("dhcp_log", {}).get("servers", [])
-                        if isinstance(dhcp, dict)
-                        else []
-                    ),
-                    "priority": diagnosis.get("priority"),
-                    "cause": diagnosis.get("cause"),
-                    "confidence": diagnosis.get("confidence"),
-                    "solution": diagnosis.get("solution"),
-                }
-            )
-        return {
-            "timestamp": diagnostics.get("timestamp"),
-            "dhcp": dhcp_diagnoses,
-        }
-    if name == "get_dns_diagnostics":
-        measurement = context.get("dns_history")
-        if not isinstance(measurement, list) or not measurement:
-            measurement = []
-        latest = measurement[-1] if measurement else None
-        if not isinstance(latest, dict):
-            return {"dns": None}
-        diagnosis = latest.get("diagnosis", {})
-        return {
-            "timestamp": latest.get("timestamp"),
-            "configuration": latest.get("configuration"),
-            "domain_results": latest.get("domain_results", [])[:10],
-            "server_results": latest.get("server_results", [])[:12],
-            "performance": latest.get("performance", {}),
-            "logs": latest.get("logs", {}),
-            "priority": diagnosis.get("priority"),
-            "cause": diagnosis.get("cause"),
-            "confidence": diagnosis.get("confidence"),
-            "solution": diagnosis.get("solution"),
-        }
-    if name == "get_network_performance":
-        latest = context.get("performance_diagnostics")
-        if not isinstance(latest, dict):
-            return {"performance": None}
-        return {
-            "timestamp": latest.get("timestamp"),
-            "interfaces": [
-                {
-                    "interface": item.get("interface"),
-                    "is_up": item.get("is_up"),
-                    "speed_mbps": item.get("speed_mbps"),
-                    "bandwidth": item.get("bandwidth"),
-                    "latency": item.get("latency"),
-                    "packet_counters": item.get("packet_counters"),
-                    "connections": item.get("connections"),
-                    "processes": item.get("processes"),
-                    "findings": item.get("findings"),
-                }
-                for item in latest.get("measurements", [])[:10]
-                if isinstance(item, dict)
-            ],
-        }
-    if name == "get_alerts":
-        alerts = context.get("alerts", [])
-        return {
-            "alerts": [
-                _safe_tool_alert(alert)
-                for alert in alerts[:10]
-                if isinstance(alert, dict)
-            ]
-        }
-    if name == "get_recent_errors":
-        alerts = context.get("alerts", [])
-        return {
-            "errors": [
-                _safe_tool_alert(alert)
-                for alert in alerts
-                if isinstance(alert, dict) and alert.get("priority") == "P4"
-            ][:10]
-        }
-    if name == "get_listening_ports":
-        return _get_listening_ports()
-    if name == "get_recent_connections":
-        return _get_recent_connections()
-    if name == "get_top_processes":
-        return _get_top_processes()
-    return {"error": "Outil non autorisé."}
+    return _chat_tools_service().execute(name, arguments, context)
 
 
 def _explicit_chat_tools(message):
-    if not isinstance(message, str):
-        return []
-    return [
-        name
-        for name in sorted(_EXPLICIT_CHAT_TOOLS)
-        if re.search(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", message)
-    ]
+    return _chat_tools_service().explicit_tools(message)
+
+
+def _fresh_explicit_tool_context(context, requested_tools):
+    return _chat_tools_service().fresh_context(context, requested_tools)
 
 
 def _call_chat_model_with_explicit_tools(message, context, history=None):
-    requested_tools = _explicit_chat_tools(message)
-    if not requested_tools:
-        return _call_chat_model(message, context, history=history)
-    forced_results = {}
-    for name in requested_tools:
-        forced_results[name] = _execute_chat_tool(name, {}, context)
-    forced_context = dict(context)
-    forced_context["forced_tool_results"] = forced_results
-    result = _call_chat_model(
+    return _chat_tools_service().call_with_explicit_tools(
         message,
-        forced_context,
-        history=history,
+        context,
+        history,
+        _call_chat_model,
     )
-    if result is None:
-        return None
-    result["tools_used"] = list(
-        dict.fromkeys(requested_tools + result.get("tools_used", []))
-    )
-    return result
 
 
 def _call_chat_model(
@@ -2551,287 +2339,61 @@ def _call_chat_model(
     )
 
 
-def _telegram_call(method, payload, timeout=15):
-    token = _configured_value("telegram_bot_token")
-    if not token:
-        raise TelegramUnavailable("Telegram n'est pas configuré.")
-
-    request = Request(
-        f"https://api.telegram.org/bot{token}/{method}",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
+def _telegram_service(call_callback=None):
+    return TelegramService(
+        configured_value=_configured_value,
+        urlopen=urlopen,
+        logger=_logger,
+        call_callback=call_callback,
     )
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError):
-        raise TelegramUnavailable("L'API Telegram est indisponible.") from None
-    if not isinstance(result, dict) or result.get("ok") is not True:
-        raise TelegramUnavailable("L'API Telegram a refusé la requête.")
-    return result.get("result")
+
+
+def _telegram_call(method, payload, timeout=15):
+    return _telegram_service().call(method, payload, timeout=timeout)
 
 
 def _send_telegram_message(chat_id, text, alert=None):
-    payload = {"chat_id": chat_id, "text": text[:3900]}
-    action = alert.get("action") if isinstance(alert, dict) else None
-    if isinstance(action, dict):
-        proposal_id = action.get("proposal_id")
-        if isinstance(proposal_id, str):
-            payload["reply_markup"] = {
-                "inline_keyboard": [
-                    [
-                        {
-                            "text": "Valider",
-                            "callback_data": f"action:approve:{proposal_id}",
-                        },
-                        {
-                            "text": "Refuser",
-                            "callback_data": f"action:reject:{proposal_id}",
-                        },
-                    ]
-                ]
-            }
-    return _telegram_call("sendMessage", payload)
+    service = _telegram_service(call_callback=_telegram_call)
+    return service.send_message(chat_id, text, alert)
 
 
 def _send_telegram_alerts(alerts, chat_id, include_all=False):
-    selected = [
-        alert
-        for alert in alerts
-        if include_all or alert.get("priority") in ("P1", "P2")
-    ]
-    if not selected:
-        _send_telegram_message(
-            chat_id,
-            "Aucune alerte à afficher." if include_all else
-            "Aucune nouvelle alerte P1/P2.",
-        )
-        return
-
-    for alert in selected:
-        priority = alert.get("priority", "Priorité inconnue")
-        text = (
-            f"{priority} · {alert['title']}\n"
-            f"{alert['evidence']}\n"
-            f"Recommandation : {alert['recommendation']}"
-        )
-        if isinstance(alert.get("action"), dict):
-            text += "\nAction autorisée : " + alert["action"]["command"]
-        _send_telegram_message(chat_id, text, alert)
+    service = _telegram_service()
+    service.send_message_callback = _send_telegram_message
+    service.send_alerts(alerts, chat_id, include_all)
 
 
 def _notify_telegram_priority_alerts(alerts, admin_user_id):
-    active_ids = {
-        alert["id"]
-        for alert in alerts
-        if alert.get("priority") in ("P1", "P2")
-    }
-    already_sent = app.state.telegram_notified_alerts
-    for alert in alerts:
-        if (
-            alert.get("priority") in ("P1", "P2")
-            and alert["id"] not in already_sent
-        ):
-            _send_telegram_alerts([alert], admin_user_id)
-            already_sent.add(alert["id"])
-    app.state.telegram_notified_alerts = already_sent.intersection(active_ids)
-
-
-def _process_telegram_update(update, admin_user_id):
-    if not isinstance(update, dict):
-        return
-
-    callback = update.get("callback_query")
-    if isinstance(callback, dict):
-        sender = callback.get("from")
-        message = callback.get("message")
-        if (
-            not isinstance(sender, dict)
-            or str(sender.get("id", "")) != admin_user_id
-            or not isinstance(message, dict)
-            or not isinstance(message.get("chat"), dict)
-            or str(message["chat"].get("id", "")) != admin_user_id
-        ):
-            return
-
-        data = callback.get("data")
-        callback_id = callback.get("id")
-        parts = data.split(":", 2) if isinstance(data, str) else []
-        if (
-            not isinstance(callback_id, str)
-            or len(parts) != 3
-            or parts[0] != "action"
-            or len(parts[2]) < 20
-            or len(parts[2]) > 128
-        ):
-            return
-        decision = parts[1]
-        if decision not in ("approve", "reject"):
-            return
-        try:
-            outcome = decide_action(
-                ActionDecision(proposal_id=parts[2], decision=decision)
-            )
-            reply = outcome["result"]
-        except HTTPException as error:
-            reply = str(error.detail)
-        _telegram_call(
-            "answerCallbackQuery",
-            {
-                "callback_query_id": callback_id,
-                "text": reply[:180],
-            },
-        )
-        _telegram_call(
-            "editMessageReplyMarkup",
-            {
-                "chat_id": admin_user_id,
-                "message_id": message.get("message_id"),
-                "reply_markup": {"inline_keyboard": []},
-            },
-        )
-        return
-
-    message = update.get("message")
-    if not isinstance(message, dict):
-        return
-    sender = message.get("from")
-    chat = message.get("chat")
-    text = message.get("text")
-    if (
-        not isinstance(sender, dict)
-        or str(sender.get("id", "")) != admin_user_id
-        or not isinstance(chat, dict)
-        or str(chat.get("id", "")) != admin_user_id
-        or not isinstance(text, str)
-        or not text.strip()
-    ):
-        return
-
-    message_text = text.strip()[:4000]
-    if message_text.split(maxsplit=1)[0].casefold() in ("/alertes", "/all"):
-        payload = get_server_status()
-        _send_telegram_alerts(payload["alerts"], admin_user_id, include_all=True)
-        return
-    if message_text.casefold() in ("/oublier", "/forget"):
-        try:
-            _clear_chat_memory()
-        except (OSError, sqlite3.Error):
-            _logger.exception(
-                "Impossible d’effacer la mémoire de conversation Telegram."
-            )
-            _send_telegram_message(
-                admin_user_id,
-                "Impossible d’effacer l’historique pour le moment.",
-            )
-            return
-        _send_telegram_message(
-            admin_user_id,
-            "L’historique de conversation a été effacé.",
-        )
-        return
-    if message_text.casefold() in ("/start", "/help"):
-        _send_telegram_message(
-            admin_user_id,
-            "Je transmets les nouvelles alertes P1/P2. Tu peux m’écrire "
-            "directement pour discuter avec l’agent. Envoie /alertes pour "
-            "consulter toutes les priorités, /oublier pour effacer l’historique, "
-            "ou /help pour cette aide.",
-        )
-        return
-
-    try:
-        history = _get_chat_memory()
-        result = _call_chat_model_with_explicit_tools(
-            message_text,
-            _chat_context(None),
-            history=history,
-        )
-    except HTTPException as error:
-        answer = str(error.detail)
-        _send_telegram_message(
-            admin_user_id,
-            answer[:3800] + "\n\nOutils utilisés : aucun",
-        )
-        return
-    except (OSError, sqlite3.Error):
-        _logger.exception("La mémoire de conversation Telegram est indisponible.")
-        _send_telegram_message(
-            admin_user_id,
-            "La mémoire de conversation est indisponible; réessaie plus tard.",
-        )
-        return
-    if result is None:
-        answer = (
-            "L’agent n’est pas configuré. Renseigne l’URL, le modèle et la "
-            "clé IA dans les paramètres NODEX.\n\n"
-            "Outils utilisés : aucun"
-        )
-    else:
-        tools_text = ", ".join(result["tools_used"]) or "aucun"
-        answer = result["answer"] + "\n\nOutils utilisés : " + tools_text
-        try:
-            _save_chat_exchange(message_text, result["answer"])
-        except (OSError, sqlite3.Error):
-            _logger.exception(
-                "Impossible d’enregistrer la conversation Telegram."
-            )
-            answer += "\n\nAttention : l’historique n’a pas pu être enregistré."
-    _send_telegram_message(
+    service = _telegram_service()
+    service.send_alerts_callback = _send_telegram_alerts
+    app.state.telegram_notified_alerts = service.notify_priority_alerts(
+        alerts,
         admin_user_id,
-        answer,
+        app.state.telegram_notified_alerts,
     )
 
 
+def _process_telegram_update(update, admin_user_id):
+    service = _telegram_service(call_callback=_telegram_call)
+    service.send_message_callback = _send_telegram_message
+    service.send_alerts_callback = _send_telegram_alerts
+    service.get_server_status_callback = get_server_status
+    service.clear_memory_callback = _clear_chat_memory
+    service.get_memory_callback = _get_chat_memory
+    service.call_chat_callback = _call_chat_model_with_explicit_tools
+    service.chat_context_callback = _chat_context
+    service.save_exchange_callback = _save_chat_exchange
+    service.decide_action_callback = decide_action
+    service.action_decision_factory = ActionDecision
+    service.process_update(update, admin_user_id)
+
+
 def _telegram_worker(stop_event):
-    next_status_check = 0.0
-    offset = 0
-    while not stop_event.is_set():
-        admin_user_id = (
-            _configured_value("telegram_admin_user_id")
-        )
-        if not admin_user_id or not _configured_value("telegram_bot_token"):
-            stop_event.wait(5)
-            continue
-
-        try:
-            updates = _telegram_call(
-                "getUpdates",
-                {
-                    "offset": offset,
-                    "timeout": 10,
-                    "allowed_updates": ["message", "callback_query"],
-                },
-                timeout=15,
-            )
-            if isinstance(updates, list):
-                for update in updates:
-                    if not isinstance(update, dict):
-                        continue
-                    update_id = update.get("update_id")
-                    if isinstance(update_id, int):
-                        offset = max(offset, update_id + 1)
-                    _process_telegram_update(update, admin_user_id)
-                if not updates:
-                    stop_event.wait(0.25)
-
-            if time.monotonic() >= next_status_check:
-                status = get_server_status()
-                _notify_telegram_priority_alerts(
-                    status["alerts"],
-                    admin_user_id,
-                )
-                next_status_check = time.monotonic() + 10
-        except TelegramUnavailable:
-            _logger.warning("La connexion au Bot API Telegram a échoué.")
-            stop_event.wait(5)
-        except HTTPException:
-            _logger.warning("La collecte NODEX du bot Telegram a échoué.")
-            stop_event.wait(5)
-        except (OSError, subprocess.SubprocessError):
-            _logger.exception("La boucle Telegram a rencontré une erreur système.")
-            stop_event.wait(5)
+    service = _telegram_service(call_callback=_telegram_call)
+    service.process_update_callback = _process_telegram_update
+    service.get_server_status_callback = get_server_status
+    service.notify_callback = _notify_telegram_priority_alerts
+    service.worker(stop_event)
 
 
 def _store_agent_analysis(analysis_key, status, text, tools_used):

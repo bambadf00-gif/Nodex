@@ -995,6 +995,43 @@ def test_chat_ip_block_check_is_read_only(monkeypatch):
     assert calls == [["check-ssh-ip", "--source-ip", "192.168.85.1"]]
 
 
+def test_dhcp_and_performance_empty_statuses_are_explicit():
+    assert main._execute_chat_tool(
+        "get_dhcp_diagnostics",
+        {},
+        {"network_diagnostics": {"timestamp": "now", "diagnoses": []}},
+    ) == {
+        "status": "no_anomaly",
+        "timestamp": "now",
+        "dhcp": [],
+    }
+    assert main._execute_chat_tool(
+        "get_network_performance",
+        {},
+        {"performance_diagnostics": {"timestamp": "now", "interfaces": []}},
+    ) == {
+        "status": "no_interface_measurement",
+        "timestamp": "now",
+        "interfaces": [],
+    }
+    assert main._execute_chat_tool(
+        "get_network_performance",
+        {},
+        {
+            "performance_diagnostics": {
+                "timestamp": "now",
+                "interfaces": [
+                    {
+                        "interface": "ens33",
+                        "is_up": True,
+                        "speed_mbps": 1000,
+                    }
+                ],
+            }
+        },
+    )["status"] == "available"
+
+
 def test_loopback_is_excluded_from_address_reconfiguration_alerts(monkeypatch):
     monkeypatch.setattr(main, "_repairable_network_interfaces", lambda: ["lo", "ens33"])
     monkeypatch.setattr(main, "_api_network_interface", lambda: "")
@@ -1029,6 +1066,20 @@ def test_explicit_tool_request_is_executed_by_backend(monkeypatch):
         return {"answer": "Diagnostic reçu.", "tools_used": []}
 
     monkeypatch.setattr(main, "_call_chat_model", fake_chat_model)
+    monkeypatch.setattr(
+        main,
+        "collect_data_report",
+        lambda: {
+            "metrics": {
+                "network": {"interfaces": []},
+            }
+        },
+    )
+    monkeypatch.setattr(
+        main,
+        "run_network_diagnostics",
+        lambda _network: {"timestamp": "fresh", "diagnoses": []},
+    )
     result = main._call_chat_model_with_explicit_tools(
         "Utilise get_network_diagnostics.",
         {"network_diagnostics": {"diagnoses": []}},
@@ -1038,7 +1089,8 @@ def test_explicit_tool_request_is_executed_by_backend(monkeypatch):
         "tools_used": ["get_network_diagnostics"],
     }
     assert seen_context["forced_tool_results"]["get_network_diagnostics"] == {
-        "timestamp": None,
+        "status": "available",
+        "timestamp": "fresh",
         "diagnoses": [],
     }
 
