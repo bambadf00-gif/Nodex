@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 from fastapi.testclient import TestClient
 import pytest
 
-from backend.app import main
+from backend.app import compat as main
 
 
 API_TOKEN = "test-only-node-api-token"
