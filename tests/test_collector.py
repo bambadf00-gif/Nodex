@@ -149,6 +149,20 @@ def test_collect_network_info_includes_ips_and_counters(monkeypatch):
         "net_io_counters",
         lambda pernic: {"eth0": counters},
     )
+    monkeypatch.setattr(
+        psutil,
+        "net_if_stats",
+        lambda: {"eth0": SimpleNamespace(isup=True)},
+    )
+    monkeypatch.setattr(
+        network.Path,
+        "read_text",
+        lambda *_args, **_kwargs: (
+            "Iface Destination Gateway Flags RefCnt Use Metric Mask "
+            "MTU Window IRTT\n"
+            "eth0 00000000 0100020A 0003 0 0 100 0 0 0 0\n"
+        ),
+    )
 
     result = network.collect_network_info()
 
@@ -156,8 +170,16 @@ def test_collect_network_info_includes_ips_and_counters(monkeypatch):
         {
             "name": "eth0",
             "ip_addresses": ["192.0.2.1"],
+            "ipv4_addresses": ["192.0.2.1"],
+            "mac_address": None,
+            "is_up": True,
+            "gateway": "10.2.0.1",
             "bytes_sent": 20,
             "bytes_received": 30,
+            "errors_in": None,
+            "errors_out": None,
+            "drops_in": None,
+            "drops_out": None,
         }
     ]
 

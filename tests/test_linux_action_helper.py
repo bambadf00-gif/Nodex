@@ -150,3 +150,41 @@ def test_password_lock_changes_only_the_password_and_warns_about_ssh_keys(
         ["/usr/bin/passwd", "-l", "alice"],
     ]
     assert "clé publique" in result
+
+
+def test_reconfigure_interface_requires_allowlist_and_excludes_api_interface(
+    monkeypatch,
+):
+    monkeypatch.setenv("NODEX_REPAIRABLE_INTERFACES", "eth0,eth1")
+    monkeypatch.setenv("NODEX_API_INTERFACE", "eth0")
+    monkeypatch.setattr(
+        helper,
+        "_run",
+        lambda *_args, **_kwargs: pytest.fail(
+            "Une commande ne doit pas être lancée."
+        ),
+    )
+
+    with pytest.raises(helper.HelperError, match="absente"):
+        helper.reconfigure_interface("eth2")
+    with pytest.raises(helper.HelperError, match="API"):
+        helper.reconfigure_interface("eth0")
+
+
+def test_reconfigure_interface_runs_fixed_networkctl_command(monkeypatch):
+    monkeypatch.setenv("NODEX_REPAIRABLE_INTERFACES", "eth1")
+    monkeypatch.delenv("NODEX_API_INTERFACE", raising=False)
+    commands = []
+
+    def fake_run(argv, timeout=15):
+        commands.append((argv, timeout))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(helper, "_run", fake_run)
+
+    result = helper.reconfigure_interface("eth1")
+
+    assert result == "Reconfiguration demandée pour eth1."
+    assert commands == [
+        (["/usr/bin/networkctl", "reconfigure", "eth1"], 30),
+    ]

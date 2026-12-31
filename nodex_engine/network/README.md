@@ -1,0 +1,26 @@
+# Network Connectivity Monitoring
+
+Ce module réalise des diagnostics réseau en lecture seule.
+
+## Modules
+
+- `interface_detector.py` : lit les interfaces avec psutil, `ip` et `nmcli`.
+- `gateway_checker.py` : teste la passerelle identifiée automatiquement.
+- `internet_checker.py` : teste plusieurs adresses IP configurées et DNS.
+- `packet_loss_analyzer.py` : extrait pertes et latence de `ping`.
+- `network_diagnostics.py` : corrèle les faits en hypothèses prudentes.
+- `network_incident_manager.py` : déduplique, met à jour et clôture les incidents.
+- `connectivity_monitor.py` : orchestre la surveillance.
+
+## Sécurité
+
+Toutes les commandes utilisent des arguments séparés et des délais.
+L'IA ne construit aucune commande. Aucune route, règle firewall ou interface
+n'est modifiée par ce module.
+
+## Activation
+
+L'enregistrement s'effectue automatiquement avec le statut NODEX toutes les
+30 secondes. Les destinations sont configurables avec
+`NODEX_NETWORK_DESTINATIONS`; le diagnostic DNS est facultatif avec
+`NODEX_NETWORK_DNS_HOST`.

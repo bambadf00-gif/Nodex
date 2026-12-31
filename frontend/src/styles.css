@@ -1024,6 +1024,22 @@ textarea:focus-visible {
 }
 
 @media (max-width: 760px) {
+  .app-shell[data-active-tab="overview"] .alert-split-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .app-shell[data-active-tab="overview"] .alert-detail__header {
+    align-items: flex-start;
+  }
+
+  .app-shell[data-active-tab="overview"] .alert-detail__buttons {
+    width: auto;
+  }
+
+  .app-shell[data-active-tab="overview"] .alert-bento-grid {
+    grid-template-columns: 1fr;
+  }
+
   .app-sidebar {
     position: sticky;
     inset: auto;
@@ -3237,6 +3253,146 @@ textarea:focus-visible {
 .app-shell[data-active-tab="overview"] .action-approve:disabled {
   background: #e4e6e9;
   color: #737985;
+}
+
+.app-shell[data-active-tab="overview"] .alert-list-panel__heading,
+.app-shell[data-active-tab="overview"] .alert-action-unavailable,
+.app-shell[data-active-tab="overview"] .bento-card__tools,
+.app-shell[data-active-tab="overview"] .bento-card .eyebrow,
+.app-shell[data-active-tab="overview"] .log-alert__investigation-report {
+  display: none;
+}
+
+.app-shell[data-active-tab="overview"] .alert-detail__subtitle {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.app-shell[data-active-tab="overview"] .alert-repeat-count {
+  display: inline-flex;
+  min-width: 24px;
+  justify-content: center;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  padding: 2px 7px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.app-shell[data-active-tab="overview"] .alert-bento-grid {
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.app-shell[data-active-tab="overview"] .bento-card {
+  min-height: auto;
+  padding: 14px;
+  box-shadow: none;
+}
+
+.app-shell[data-active-tab="overview"] .bento-card h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.app-shell[data-active-tab="overview"] .bento-card p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.app-shell[data-active-tab="overview"] .investigation-summary {
+  display: grid;
+  gap: 3px;
+  max-width: 760px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.app-shell[data-active-tab="overview"] .investigation-report-full {
+  max-width: 760px;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.app-shell[data-active-tab="overview"] .investigation-report p,
+.app-shell[data-active-tab="overview"] .investigation-report h4 {
+  margin: 0 0 6px;
+}
+
+.app-shell[data-active-tab="overview"] .investigation-report h4 {
+  font-size: 12px;
+}
+
+.app-shell[data-active-tab="overview"] .investigation-report__bullet {
+  padding-left: 10px;
+}
+
+.app-shell[data-active-tab="overview"] .investigation-report code {
+  border-radius: 4px;
+  background: var(--surface-raised);
+  padding: 1px 4px;
+}
+
+.app-shell[data-active-tab="overview"] .investigation-expand-link {
+  border: 0;
+  background: transparent;
+  padding: 8px 0 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.app-shell[data-active-tab="overview"] .investigation-expand-link:hover {
+  text-decoration: underline;
+}
+
+.app-shell[data-active-tab="overview"] .action-decision-state,
+.app-shell[data-active-tab="overview"] .action-error-count {
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.app-shell[data-active-tab="overview"] .action-error-count {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.app-shell[data-active-tab="overview"] .action-history {
+  margin-top: 10px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+
+.app-shell[data-active-tab="overview"] .action-history summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.app-shell[data-active-tab="overview"] .action-history ul {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.app-shell[data-active-tab="overview"] .action-history li {
+  display: flex;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.app-shell[data-active-tab="overview"] .action-history li strong {
+  color: var(--text-primary);
 }
 
 .app-shell[data-active-tab="overview"] .chat-launcher {

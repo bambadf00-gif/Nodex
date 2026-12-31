@@ -81,6 +81,11 @@ def reset_api_state(monkeypatch, tmp_path):
     app_state.agent_analyses = {}
     app_state.agent_analysis_attempts = []
     app_state.agent_analysis_queue = Queue()
+    app_state.network_incident_manager = main.NetworkIncidentManager(
+        history_limit=main._ACTION_HISTORY_LIMIT,
+    )
+    app_state.network_last_check = main.time.monotonic()
+    app_state.network_last_diagnostics = None
     monkeypatch.setenv("NODEX_API_TOKEN", API_TOKEN)
     monkeypatch.setenv(
         "NODEX_CHAT_MEMORY_DB",
@@ -95,6 +100,8 @@ def reset_api_state(monkeypatch, tmp_path):
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.delenv("NODEX_TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("NODEX_TELEGRAM_ADMIN_USER_ID", raising=False)
+    monkeypatch.delenv("NODEX_REPAIRABLE_INTERFACES", raising=False)
+    monkeypatch.delenv("NODEX_API_INTERFACE", raising=False)
     monkeypatch.setattr(main, "collect_log_alerts", lambda: [])
 
 
@@ -918,6 +925,7 @@ def test_chat_uses_masked_server_context_and_fixed_system_instructions(
         tool["function"]["name"] for tool in request_payload["tools"]
     ] == [
         "get_status",
+        "get_network_diagnostics",
         "get_alerts",
         "get_recent_errors",
         "get_service_status",
@@ -2230,3 +2238,91 @@ def test_chat_fails_over_to_next_llm_key_on_quota_error(monkeypatch):
         "backup-secret",
     ]
     assert main.app.state.runtime_settings["llm_active_api_key_index"] == 1
+
+
+def test_network_address_alert_uses_allowlist_and_excludes_api_interface(
+    monkeypatch,
+):
+    monkeypatch.setenv(
+        "NODEX_REPAIRABLE_INTERFACES",
+        "eth0, eth1",
+    )
+    monkeypatch.setenv("NODEX_API_INTERFACE", "eth0")
+    report = {
+        "metrics": {
+            "network": {
+                "interfaces": [
+                    {
+                        "name": "eth0",
+                        "is_up": True,
+                        "ipv4_addresses": ["192.0.2.10"],
+                        "gateway": "192.0.2.1",
+                    },
+                    {
+                        "name": "eth1",
+                        "is_up": False,
+                        "ipv4_addresses": [],
+                        "gateway": None,
+                    },
+                ]
+            }
+        }
+    }
+
+    alerts = main._network_address_alerts(report)
+
+    assert len(alerts) == 1
+    assert alerts[0]["priority"] == "P2"
+    assert alerts[0]["action_type"] == "network_reconfigure"
+    assert "interface désactivée" in alerts[0]["evidence"]
+    assert "eth0" not in alerts[0]["evidence"]
+
+
+def test_network_action_proposal_is_fixed_and_cannot_target_api_interface(
+    monkeypatch,
+):
+    monkeypatch.setenv("NODEX_REPAIRABLE_INTERFACES", "eth1")
+    monkeypatch.setenv("NODEX_API_INTERFACE", "eth0")
+    alert = {
+        "id": "network-address-eth1",
+        "date": "2026-12-29T12:00:00Z",
+        "action_type": "network_reconfigure",
+        "agent_context": {"interface": "eth1"},
+    }
+
+    main._attach_action_proposals([alert])
+
+    assert alert["action"]["command"] == (
+        "sudo -n /usr/bin/networkctl reconfigure eth1"
+    )
+    assert alert["action"]["proposal_id"]
+
+
+def test_network_reconfiguration_reports_resolved_and_unresolved(monkeypatch):
+    monkeypatch.setenv("NODEX_REPAIRABLE_INTERFACES", "eth1")
+    monkeypatch.delenv("NODEX_API_INTERFACE", raising=False)
+    monkeypatch.setattr(
+        main,
+        "_run_linux_helper",
+        lambda *_args, **_kwargs: ("success", "Reconfiguration demandée."),
+    )
+    monkeypatch.setattr(
+        main,
+        "collect_data_report",
+        lambda: {
+            "network": {
+                "interfaces": [
+                    {
+                        "name": "eth1",
+                        "ipv4_addresses": ["192.0.2.50"],
+                        "gateway": "192.0.2.1",
+                    }
+                ]
+            }
+        },
+    )
+
+    status, result = main._execute_network_reconfigure({"interface": "eth1"})
+
+    assert status == "success"
+    assert "Résolu" in result

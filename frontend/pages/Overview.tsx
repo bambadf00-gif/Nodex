@@ -2,7 +2,7 @@ import "@fontsource/manrope/latin-400.css";
 import "@fontsource/manrope/latin-500.css";
 import "@fontsource/manrope/latin-600.css";
 import "@fontsource/manrope/latin-700.css";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Assistant } from "../components/Assistant";
 import {
   SettingsPanel,
@@ -335,6 +335,16 @@ function formatTimestamp(value: string | undefined): string {
   }).format(date);
 }
 
+function formatLocalTime(value: string | undefined): string {
+  if (!value) return "heure inconnue";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "heure inconnue";
+  return new Intl.DateTimeFormat("fr-FR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
 function formatUpdateTime(value: Date | null): string {
   if (!value) return "En attente";
   return new Intl.DateTimeFormat("fr-FR", {
@@ -356,6 +366,67 @@ function alertPriority(alert: LogAlert): AlertPriority {
   if (alert.severity === "high") return "P2";
   if (alert.severity === "medium") return "P3";
   return "P4";
+}
+
+function localHourKey(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("fr-FR", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+  }).format(date);
+}
+
+function reportSummary(report: string): string[] {
+  return report
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((line) => line.trim().replace(/^#{1,6}\s*/, "").replace(/^[>*\-]+\s*/, "").replace(/\*\*/g, "").replace(/_/g, ""))
+    .filter(Boolean)
+    .slice(0, 3);
+}
+
+function countActionErrors(result: string): number | null {
+  const match = /(\d+)\s+(?:erreur(?:s)?|errors?)\b/i.exec(result);
+  if (!match) return null;
+  const count = Number(match[1]);
+  return Number.isFinite(count) ? count : null;
+}
+
+function SafeReportText({ text }: { text: string }) {
+  const blocks = text.replace(/\r/g, "").split("\n");
+  const inline = (line: string) =>
+    line
+      .split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g)
+      .filter(Boolean)
+      .map((part, index) => {
+        if (part.startsWith("**") && part.endsWith("**")) {
+          return <strong key={index}>{part.slice(2, -2)}</strong>;
+        }
+        if (part.startsWith("*") && part.endsWith("*")) {
+          return <em key={index}>{part.slice(1, -1)}</em>;
+        }
+        if (part.startsWith("`") && part.endsWith("`")) {
+          return <code key={index}>{part.slice(1, -1)}</code>;
+        }
+        return <span key={index}>{part}</span>;
+      });
+
+  return (
+    <div className="investigation-report">
+      {blocks.map((line, index) => {
+        const trimmed = line.trim();
+        if (!trimmed) return null;
+        const heading = /^#{1,6}\s*(.+)$/.exec(trimmed);
+        if (heading) return <h4 key={index}>{inline(heading[1])}</h4>;
+        const bullet = /^[-*]\s+(.+)$/.exec(trimmed);
+        if (bullet) return <p className="investigation-report__bullet" key={index}>{inline(bullet[1])}</p>;
+        return <p key={index}>{inline(trimmed)}</p>;
+      })}
+    </div>
+  );
 }
 
 function actionDecisionLabel(decision: string): string {
@@ -399,7 +470,15 @@ export function Overview() {
     string | null
   >(null);
   const [actionError, setActionError] = useState("");
-  const [actionNotice, setActionNotice] = useState("");
+  const [actionResults, setActionResults] = useState<
+    Record<
+      string,
+      { status: string; date: string; decision: string; result: string }
+    >
+  >({});
+  const [expandedReportAlertId, setExpandedReportAlertId] = useState<
+    string | null
+  >(null);
   const [investigationBusyAlertId, setInvestigationBusyAlertId] = useState<
     string | null
   >(null);
@@ -647,7 +726,6 @@ export function Overview() {
     setLoading(true);
     setActionBusyProposalId(proposalId);
     setActionError("");
-    setActionNotice("");
 
     try {
       const response = await fetch("/api/v1/actions/decide", {
@@ -670,7 +748,10 @@ export function Overview() {
       if (
         !isRecord(body) ||
         typeof body.result !== "string" ||
-        !Array.isArray(body.action_history)
+        !Array.isArray(body.action_history) ||
+        typeof body.status !== "string" ||
+        typeof body.date !== "string" ||
+        typeof body.decision !== "string"
       ) {
         throw new Error("La réponse de l’API ne contient pas le résultat attendu.");
       }
@@ -679,13 +760,23 @@ export function Overview() {
         throw new Error("La réponse de l’API ne contient pas le résultat attendu.");
       }
 
-      setActionNotice(body.result);
+      setActionResults((current) => ({
+        ...current,
+        [alert.id]: {
+          status: body.status as string,
+          date: body.date as string,
+          decision: body.decision as string,
+          result: body.result as string,
+        },
+      }));
       setData((current) =>
         current
           ? {
               ...current,
               alerts: current.alerts?.flatMap((item) => {
-                if (item.action?.proposal_id === proposalId) return [];
+                if (item.action?.proposal_id === proposalId) {
+                  return [{ ...item, action: undefined }];
+                }
                 if (
                   !item.ssh_actions?.some(
                     (action) => action.proposal_id === proposalId,
@@ -838,12 +929,62 @@ export function Overview() {
     P3: 2,
     P4: 3,
   };
-  const logAlerts = [...(data?.alerts ?? [])].sort(
-    (first, second) =>
-      alertPriorityOrder[alertPriority(first)] -
-        alertPriorityOrder[alertPriority(second)] ||
-      Date.parse(second.date) - Date.parse(first.date),
-  );
+  const logAlerts = useMemo(() => {
+    const grouped = new Map<string, LogAlert>();
+    for (const alert of data?.alerts ?? []) {
+      const key = [
+        alert.title.trim().toLocaleLowerCase("fr-FR"),
+        alert.evidence.trim(),
+        localHourKey(alert.date),
+      ].join("|");
+      const existing = grouped.get(key);
+      if (!existing) {
+        grouped.set(key, { ...alert, count: alert.count });
+        continue;
+      }
+
+      const investigationStatusRank = {
+        failed: 1,
+        in_progress: 2,
+        completed: 3,
+      };
+      const firstInvestigation = existing.investigation;
+      const secondInvestigation = alert.investigation;
+      const investigation =
+        firstInvestigation && secondInvestigation
+          ? investigationStatusRank[firstInvestigation.status] >=
+            investigationStatusRank[secondInvestigation.status]
+            ? firstInvestigation
+            : secondInvestigation
+          : firstInvestigation ?? secondInvestigation;
+
+      grouped.set(key, {
+        ...existing,
+        count: existing.count + alert.count,
+        investigation,
+        action: existing.action ?? alert.action,
+        ssh_actions: [
+          ...new Map(
+            [...(existing.ssh_actions ?? []), ...(alert.ssh_actions ?? [])].map(
+              (action) => [action.proposal_id, action],
+            ),
+          ).values(),
+        ],
+        ssh_action_unavailable: [
+          ...new Set([
+            ...(existing.ssh_action_unavailable ?? []),
+            ...(alert.ssh_action_unavailable ?? []),
+          ]),
+        ],
+      });
+    }
+    return [...grouped.values()].sort(
+      (first, second) =>
+        alertPriorityOrder[alertPriority(first)] -
+          alertPriorityOrder[alertPriority(second)] ||
+        Date.parse(second.date) - Date.parse(first.date),
+    );
+  }, [data?.alerts]);
   const alertCounts = (["P1", "P2", "P3", "P4"] as const).map((priority) => ({
     priority,
     count: logAlerts.filter((alert) => alertPriority(alert) === priority).length,
@@ -1274,7 +1415,6 @@ export function Overview() {
         <section className="alert-workspace" aria-labelledby="log-alerts-heading">
           <div className="section-heading">
             <div>
-              <p className="eyebrow">Journaux · dernière heure</p>
               <h2 id="log-alerts-heading">Centre d’alertes</h2>
             </div>
             {data?.alerts ? (
@@ -1304,13 +1444,6 @@ export function Overview() {
           ) : (
             <div className="alert-split-layout">
               <section className="alert-list-panel" aria-label="Liste des alertes">
-                <div className="alert-list-panel__heading">
-                  <div>
-                    <p className="eyebrow">À examiner</p>
-                    <h3>Alertes détectées</h3>
-                  </div>
-                  <span>{logAlerts.length}</span>
-                </div>
                 <ul className="alert-select-list">
                   {logAlerts.map((alert) => {
                     const priority = alertPriority(alert);
@@ -1337,7 +1470,6 @@ export function Overview() {
                               </time>
                             </span>
                             <span className="alert-select-row__meta">
-                              {alert.count} événement{alert.count === 1 ? "" : "s"}
                               <span
                                 className={`investigation-indicator${investigationStatus ? ` investigation-indicator--${investigationStatus}` : ""}`}
                               >
@@ -1349,6 +1481,9 @@ export function Overview() {
                                       ? "Échec"
                                       : "À examiner"}
                               </span>
+                              {alert.count > 1 ? (
+                                <span className="alert-repeat-count">×{alert.count}</span>
+                              ) : null}
                             </span>
                           </span>
                         </button>
@@ -1362,43 +1497,35 @@ export function Overview() {
                 <article className="alert-detail-panel">
                   <header className="alert-detail__header">
                     <div className="alert-detail__identity">
-                      <span
-                        className={`alert-priority-avatar alert-priority-avatar--${alertPriority(selectedAlert).toLowerCase()}`}
-                        aria-hidden="true"
-                      >
-                        {alertPriority(selectedAlert)}
-                      </span>
                       <div>
-                        <p className="eyebrow">
-                          {severityLabel(selectedAlert.severity)} ·{" "}
-                          {selectedAlert.count} événement
-                          {selectedAlert.count === 1 ? "" : "s"}
-                        </p>
                         <h2>{selectedAlert.title}</h2>
-                        <time dateTime={selectedAlert.date}>
-                          {formatTimestamp(selectedAlert.date)}
-                        </time>
+                        <p className="alert-detail__subtitle">
+                          {alertPriority(selectedAlert)} ·{" "}
+                          {severityLabel(selectedAlert.severity)} ·{" "}
+                          {formatLocalTime(selectedAlert.date)}
+                        </p>
                       </div>
                     </div>
                     <div className="alert-detail__buttons">
-                      <button
-                        className="action-reject"
-                        type="button"
-                        disabled={
-                          !token.trim() ||
-                          investigationBusyAlertId !== null ||
-                          selectedAlert.investigation?.status === "in_progress" ||
-                          selectedAlert.investigation?.status === "completed"
-                        }
-                        title={!token.trim() ? "Connecte-toi à l’API avant de lancer une enquête." : undefined}
-                        onClick={() => void startInvestigation(selectedAlert)}
-                      >
-                        {investigationBusyAlertId === selectedAlert.id
-                          ? "En cours…"
-                          : selectedAlert.investigation?.status === "failed"
-                            ? "Réessayer l’enquête"
-                            : "Enquêter"}
-                      </button>
+                      {selectedAlert.investigation?.status !== "completed" ? (
+                        <button
+                          className="action-reject"
+                          type="button"
+                          disabled={
+                            !token.trim() ||
+                            investigationBusyAlertId !== null ||
+                            selectedAlert.investigation?.status === "in_progress"
+                          }
+                          title={!token.trim() ? "Connecte-toi à l’API avant de lancer une enquête." : undefined}
+                          onClick={() => void startInvestigation(selectedAlert)}
+                        >
+                          {investigationBusyAlertId === selectedAlert.id
+                            ? "En cours…"
+                            : selectedAlert.investigation?.status === "failed"
+                              ? "Réessayer l’enquête"
+                              : "Enquêter"}
+                        </button>
+                      ) : null}
                       <button
                         className="action-approve"
                         type="button"
@@ -1411,62 +1538,65 @@ export function Overview() {
                       >
                         Discuter
                       </button>
-                      <button
-                        className="action-reject"
-                        type="button"
-                        disabled
-                        title="Cette opération n’est pas prise en charge par l’API."
-                      >
-                        Marquer comme résolue
-                      </button>
                     </div>
                   </header>
-                  <p className="alert-action-unavailable">
-                    La résolution manuelle n’est pas disponible : l’API ne
-                    propose pas cette action.
-                  </p>
 
                   <div className="alert-bento-grid">
                     <section className="bento-card">
-                      <p className="eyebrow">Signal détecté</p>
-                      <h3>Preuve source</h3>
                       <p>{selectedAlert.evidence}</p>
                     </section>
                     <section className="bento-card">
-                      <p className="eyebrow">Prochaine étape</p>
-                      <h3>Recommandation</h3>
                       <p>{selectedAlert.recommendation}</p>
                     </section>
                     <section className="bento-card bento-card--wide">
                       <div className="bento-card__heading">
                         <div>
-                          <p className="eyebrow">Analyse assistée</p>
                           <h3>Enquête</h3>
                         </div>
-                        <span
-                          className={`investigation-indicator${selectedAlert.investigation ? ` investigation-indicator--${selectedAlert.investigation.status}` : ""}`}
-                        >
-                          {selectedAlert.investigation?.status === "in_progress"
-                            ? "En cours"
-                            : selectedAlert.investigation?.status === "completed"
-                              ? "Terminée"
-                              : selectedAlert.investigation?.status === "failed"
-                                ? "Échec"
-                                : "Non lancée"}
-                        </span>
                       </div>
                       {selectedAlert.investigation ? (
                         <>
-                          <p className="bento-card__tools">
-                            Outils utilisés :{" "}
-                            {selectedAlert.investigation.tools_used.length > 0
-                              ? selectedAlert.investigation.tools_used.join(", ")
-                              : "aucun"}
-                          </p>
                           {selectedAlert.investigation.report ? (
-                            <pre className="log-alert__investigation-report">
-                              {selectedAlert.investigation.report}
-                            </pre>
+                            <>
+                              <div className="investigation-summary">
+                                {reportSummary(selectedAlert.investigation.report).map(
+                                  (line, index) => (
+                                    <p key={index}>{line}</p>
+                                  ),
+                                )}
+                              </div>
+                              {expandedReportAlertId === selectedAlert.id ? (
+                                <div className="investigation-report-full">
+                                  <SafeReportText
+                                    text={selectedAlert.investigation.report}
+                                  />
+                                  {selectedAlert.investigation.tools_used.length > 0 ? (
+                                    <p className="bento-card__tools">
+                                      Outils utilisés :{" "}
+                                      {selectedAlert.investigation.tools_used.join(", ")}
+                                    </p>
+                                  ) : null}
+                                </div>
+                              ) : null}
+                              <button
+                                className="investigation-expand-link"
+                                type="button"
+                                aria-expanded={
+                                  expandedReportAlertId === selectedAlert.id
+                                }
+                                onClick={() =>
+                                  setExpandedReportAlertId((current) =>
+                                    current === selectedAlert.id
+                                      ? null
+                                      : selectedAlert.id,
+                                  )
+                                }
+                              >
+                                {expandedReportAlertId === selectedAlert.id
+                                  ? "Replier le rapport"
+                                  : "Voir le rapport"}
+                              </button>
+                            </>
                           ) : (
                             <p>
                               {selectedAlert.investigation.status === "in_progress"
@@ -1488,34 +1618,55 @@ export function Overview() {
                       ) : null}
                     </section>
                     <section className="bento-card bento-card--wide">
-                      <p className="eyebrow">Validation requise</p>
-                      <h3>Actions proposées</h3>
+                      <h3>Action proposée</h3>
                       {selectedAlert.action ? (
                         <div className="action-proposal">
                           <p className="action-proposal__command">
                             <strong>Commande autorisée :</strong>{" "}
                             <code>{selectedAlert.action.command}</code>
                           </p>
-                          <div className="action-proposal__buttons">
-                            <button
-                              className="action-approve"
-                              type="button"
-                              disabled={loading || !token.trim()}
-                              onClick={() => void decideAction(selectedAlert, "approve")}
-                            >
-                              {actionBusyProposalId === selectedAlert.action.proposal_id
-                                ? "Traitement…"
-                                : "Valider"}
-                            </button>
-                            <button
-                              className="action-reject"
-                              type="button"
-                              disabled={loading || !token.trim()}
-                              onClick={() => void decideAction(selectedAlert, "reject")}
-                            >
-                              Refuser
-                            </button>
-                          </div>
+                          {actionResults[selectedAlert.id] ? (
+                            <>
+                              <p
+                                className={`action-decision-state action-decision-state--${actionResults[selectedAlert.id].status}`}
+                                role="status"
+                              >
+                                {actionResults[selectedAlert.id].status === "success"
+                                  ? "Réussie"
+                                  : actionResults[selectedAlert.id].decision === "refused"
+                                    ? "Refusée"
+                                    : "Échec"}{" "}
+                                à {formatLocalTime(actionResults[selectedAlert.id].date)}
+                              </p>
+                              {countActionErrors(actionResults[selectedAlert.id].result) !== null ? (
+                                <p className="action-error-count" role="status">
+                                  {countActionErrors(actionResults[selectedAlert.id].result)} erreur
+                                  {countActionErrors(actionResults[selectedAlert.id].result) === 1 ? "" : "s"}
+                                </p>
+                              ) : null}
+                            </>
+                          ) : (
+                            <div className="action-proposal__buttons">
+                              <button
+                                className="action-approve"
+                                type="button"
+                                disabled={loading || !token.trim() || actionBusyProposalId !== null}
+                                onClick={() => void decideAction(selectedAlert, "approve")}
+                              >
+                                {actionBusyProposalId === selectedAlert.action.proposal_id
+                                  ? "Traitement…"
+                                  : "Valider"}
+                              </button>
+                              <button
+                                className="action-reject"
+                                type="button"
+                                disabled={loading || !token.trim() || actionBusyProposalId !== null}
+                                onClick={() => void decideAction(selectedAlert, "reject")}
+                              >
+                                Refuser
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ) : null}
                       {selectedAlert.ssh_actions?.map((action) => (
@@ -1526,38 +1677,60 @@ export function Overview() {
                           {action.warning ? (
                             <p className="notice">{action.warning}</p>
                           ) : null}
-                          <div className="action-proposal__buttons">
-                            <button
-                              className="action-approve"
-                              type="button"
-                              disabled={loading || !token.trim()}
-                              onClick={() =>
-                                void decideAction(
-                                  selectedAlert,
-                                  "approve",
-                                  action.proposal_id,
-                                )
-                              }
-                            >
-                              {actionBusyProposalId === action.proposal_id
-                                ? "Traitement…"
-                                : "Valider"}
-                            </button>
-                            <button
-                              className="action-reject"
-                              type="button"
-                              disabled={loading || !token.trim()}
-                              onClick={() =>
-                                void decideAction(
-                                  selectedAlert,
-                                  "reject",
-                                  action.proposal_id,
-                                )
-                              }
-                            >
-                              Refuser
-                            </button>
-                          </div>
+                          {actionResults[selectedAlert.id] ? (
+                            <>
+                              <p
+                                className={`action-decision-state action-decision-state--${actionResults[selectedAlert.id].status}`}
+                                role="status"
+                              >
+                                {actionResults[selectedAlert.id].status === "success"
+                                  ? "Réussie"
+                                  : actionResults[selectedAlert.id].decision === "refused"
+                                    ? "Refusée"
+                                    : "Échec"}{" "}
+                                à {formatLocalTime(actionResults[selectedAlert.id].date)}
+                              </p>
+                              {countActionErrors(actionResults[selectedAlert.id].result) !== null ? (
+                                <p className="action-error-count" role="status">
+                                  {countActionErrors(actionResults[selectedAlert.id].result)} erreur
+                                  {countActionErrors(actionResults[selectedAlert.id].result) === 1 ? "" : "s"}
+                                </p>
+                              ) : null}
+                            </>
+                          ) : (
+                            <div className="action-proposal__buttons">
+                              <button
+                                className="action-approve"
+                                type="button"
+                                disabled={loading || !token.trim() || actionBusyProposalId !== null}
+                                onClick={() =>
+                                  void decideAction(
+                                    selectedAlert,
+                                    "approve",
+                                    action.proposal_id,
+                                  )
+                                }
+                              >
+                                {actionBusyProposalId === action.proposal_id
+                                  ? "Traitement…"
+                                  : "Valider"}
+                              </button>
+                              <button
+                                className="action-reject"
+                                type="button"
+                                disabled={loading || !token.trim() || actionBusyProposalId !== null}
+                                onClick={() =>
+                                  void decideAction(
+                                    selectedAlert,
+                                    "reject",
+                                    action.proposal_id,
+                                  )
+                                }
+                              >
+                                Refuser
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ))}
                       {selectedAlert.ssh_action_unavailable?.map((message) => (
@@ -1568,17 +1741,7 @@ export function Overview() {
                       {!selectedAlert.action &&
                       !selectedAlert.ssh_actions?.length &&
                       !selectedAlert.ssh_action_unavailable?.length ? (
-                        <>
-                          <p>Aucune action n’est proposée par l’API pour cette alerte.</p>
-                          <div className="action-proposal__buttons">
-                            <button className="action-approve" type="button" disabled>
-                              Valider
-                            </button>
-                            <button className="action-reject" type="button" disabled>
-                              Refuser
-                            </button>
-                          </div>
-                        </>
+                        <p>Aucune action n’est proposée par l’API pour cette alerte.</p>
                       ) : null}
                     </section>
                   </div>
@@ -1587,28 +1750,28 @@ export function Overview() {
                       {actionError}
                     </p>
                   ) : null}
-                  {actionNotice ? (
-                    <p className="updated-at" role="status">
-                      {actionNotice}
-                    </p>
-                  ) : null}
                 </article>
               ) : null}
             </div>
           )}
           {data?.action_history && data.action_history.length > 0 ? (
-            <div className="action-history">
-              <h3>Historique des actions</h3>
+            <details className="action-history">
+              <summary>Historique des actions</summary>
               <ul>
                 {data.action_history.map((entry, index) => (
                   <li key={`${entry.date}-${index}`}>
-                    <span>{formatTimestamp(entry.date)}</span>
-                    <strong>{actionDecisionLabel(entry.decision)}</strong>
-                    <span>{entry.result}</span>
+                    <span>{formatLocalTime(entry.date)}</span>
+                    <strong>
+                      {entry.status === "success"
+                        ? "Réussie"
+                        : entry.status === "failed"
+                          ? "Échouée"
+                          : actionDecisionLabel(entry.decision)}
+                    </strong>
                   </li>
                 ))}
               </ul>
-            </div>
+            </details>
           ) : null}
         </section>
 

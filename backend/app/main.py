@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 import psutil
+from nodex_engine.network import NetworkIncidentManager, run_network_diagnostics
 from fastapi import Depends, FastAPI, HTTPException, Request as FastAPIRequest
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
@@ -98,6 +99,11 @@ app.state.agent_analysis_stop_event = None
 app.state.agent_analysis_thread = None
 app.state.agent_analysis_queue = Queue()
 app.state.agent_analysis_queue_thread = None
+app.state.network_incident_manager = NetworkIncidentManager(
+    history_limit=100,
+)
+app.state.network_last_check = 0.0
+app.state.network_last_diagnostics = None
 
 
 def _start_telegram_worker():
@@ -161,6 +167,7 @@ _INVESTIGATION_TOOL_CALL_LIMIT = 6
 _AGENT_ANALYSIS_INTERVAL_SECONDS = 30
 _AGENT_ANALYSIS_HOURLY_LIMIT = 10
 _AGENT_ANALYSIS_WINDOW_SECONDS = 3600
+_NETWORK_CHECK_INTERVAL_SECONDS = 30
 _CHAT_MEMORY_LIMIT = 20
 _CHAT_MEMORY_MESSAGE_LENGTH = 4000
 _CHAT_ACTION_APPROVALS = {
@@ -184,6 +191,7 @@ _NGINX_RESTART_ARGV = (
 _NGINX_STATUS_ARGV = ("/usr/bin/systemctl", "is-active", "nginx.service")
 _NGINX_RESTART_COMMAND = "sudo -n /usr/bin/systemctl restart nginx.service"
 _LINUX_ACTION_HELPER = "/usr/local/libexec/nodex-action-helper"
+_NETWORK_INTERFACE = re.compile(r"^[A-Za-z0-9_.:-]{1,32}$")
 _FIXED_ACTIONS = {
     "nginx_restart": (
         _NGINX_RESTART_COMMAND,
@@ -234,6 +242,21 @@ _CHAT_TOOLS = [
         "function": {
             "name": "get_status",
             "description": "Lire les métriques et incidents résumés du serveur.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_network_diagnostics",
+            "description": (
+                "Lire le dernier diagnostic réseau en lecture seule: interfaces, "
+                "adresse IPv4, passerelle, Internet, pertes et latence."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -546,6 +569,138 @@ def _monitored_services():
     return services
 
 
+def _repairable_network_interfaces():
+    """Retourne l'allowlist des interfaces que NODEX peut reconfigurer."""
+    configured = os.environ.get("NODEX_REPAIRABLE_INTERFACES", "")
+    if not configured:
+        try:
+            configured = open(
+                "/etc/nodex/repairable_interfaces",
+                encoding="utf-8",
+            ).read()
+        except OSError:
+            configured = ""
+    api_interface = _api_network_interface()
+    return [
+        name
+        for name in (item.strip() for item in configured.split(","))
+        if name
+        and _NETWORK_INTERFACE.fullmatch(name)
+        and name != api_interface
+    ]
+
+
+def _api_network_interface():
+    configured = os.environ.get("NODEX_API_INTERFACE", "").strip()
+    if configured:
+        return configured
+    try:
+        return open(
+            "/etc/nodex/api_interface",
+            encoding="utf-8",
+        ).read().strip()
+    except OSError:
+        return ""
+
+
+def _network_address_alerts(report):
+    """Crée des alertes P2 pour les défauts d'adressage configurés."""
+    metrics = report.get("metrics")
+    network = metrics.get("network") if isinstance(metrics, dict) else None
+    if network is None:
+        network = report.get("network")
+    interfaces = network.get("interfaces") if isinstance(network, dict) else None
+    if not isinstance(interfaces, list):
+        return []
+
+    repairable = set(_repairable_network_interfaces())
+    api_interface = _api_network_interface()
+    alerts = []
+    for interface in interfaces:
+        if not isinstance(interface, dict):
+            continue
+        name = interface.get("name")
+        if (
+            not isinstance(name, str)
+            or name not in repairable
+            or name == api_interface
+        ):
+            continue
+
+        problems = []
+        if interface.get("is_up") is False:
+            problems.append("interface désactivée")
+        ipv4 = interface.get("ipv4_addresses")
+        if not isinstance(ipv4, list) or not any(
+            isinstance(address, str) and address for address in ipv4
+        ):
+            problems.append("aucune adresse IPv4")
+        if not interface.get("gateway"):
+            problems.append("passerelle absente")
+        if not problems:
+            continue
+
+        evidence = (
+            f"Interface {name} : "
+            + ", ".join(problems)
+            + "."
+        )
+        alerts.append(
+            {
+                "id": f"network-address-{name}",
+                "title": f"Adressage IP défectueux sur {name}",
+                "severity": "high",
+                "priority": "P2",
+                "date": datetime.now(timezone.utc).isoformat(),
+                "count": 1,
+                "evidence": evidence,
+                "recommendation": (
+                    "Vérifier puis reconfigurer uniquement cette interface "
+                    "après validation de l’administrateur."
+                ),
+                "kind": "network_address",
+                "action_type": "network_reconfigure",
+                "agent_context": {
+                    "interface": name,
+                    "problems": problems,
+                },
+            }
+        )
+    return alerts
+
+
+def _maybe_network_monitor(report):
+    """Runs the read-only network monitor on a bounded interval."""
+    now = time.monotonic()
+    if now - app.state.network_last_check < _NETWORK_CHECK_INTERVAL_SECONDS:
+        return {
+            "diagnostics": app.state.network_last_diagnostics,
+            "alerts": [
+                state["incident"]
+                for state in app.state.network_incident_manager.active.values()
+            ],
+            "history": app.state.network_incident_manager.history,
+        }
+
+    app.state.network_last_check = now
+    metrics = report.get("metrics")
+    network = metrics.get("network") if isinstance(metrics, dict) else None
+    if network is None:
+        network = report.get("network")
+    if not isinstance(network, dict):
+        network = {}
+
+    diagnostics = run_network_diagnostics(network)
+    app.state.network_last_diagnostics = diagnostics
+    update = app.state.network_incident_manager.update(diagnostics)
+    return {
+        "diagnostics": diagnostics,
+        "alerts": update["alerts"],
+        "resolved": update["resolved"],
+        "history": update["history"],
+    }
+
+
 def _nginx_service_state(report):
     """Return nginx's reported systemd state, if collection is available."""
     metrics = report.get("metrics")
@@ -615,6 +770,36 @@ def _attach_action_proposals(alerts):
     with app.state.action_lock:
         for alert in alerts:
             action_type = alert.get("action_type")
+            if action_type == "network_reconfigure":
+                context = alert.get("agent_context")
+                interface = (
+                    context.get("interface")
+                    if isinstance(context, dict)
+                    else None
+                )
+                if (
+                    not isinstance(interface, str)
+                    or interface not in _repairable_network_interfaces()
+                    or interface == _api_network_interface()
+                ):
+                    continue
+                pending = app.state.pending_actions.get(alert["id"])
+                if pending is None:
+                    pending = {
+                        "proposal_id": secrets.token_urlsafe(24),
+                        "action_type": "network_reconfigure",
+                        "parameters": {"interface": interface},
+                        "date": datetime.now(timezone.utc).isoformat(),
+                    }
+                    app.state.pending_actions[alert["id"]] = pending
+                alert["action"] = {
+                    "proposal_id": pending["proposal_id"],
+                    "command": (
+                        "sudo -n /usr/bin/networkctl "
+                        f"reconfigure {interface}"
+                    ),
+                }
+                continue
             fixed_action = _FIXED_ACTIONS.get(action_type)
             if fixed_action is None:
                 continue
@@ -851,6 +1036,8 @@ def _ssh_action_proposal_expired(pending):
 def _execute_fixed_action(action_type, parameters=None):
     if action_type == "nginx_restart":
         return _execute_nginx_restart()
+    if action_type == "network_reconfigure":
+        return _execute_network_reconfigure(parameters)
     if action_type in (
         "ssh_terminate_session",
         "ssh_block_ip",
@@ -873,6 +1060,52 @@ def _execute_fixed_action(action_type, parameters=None):
     if result.returncode == 0:
         return "success", "Diagnostic exécuté; sortie masquée."
     return "failed", "Diagnostic en échec; sortie masquée."
+
+
+def _execute_network_reconfigure(parameters):
+    if not isinstance(parameters, dict):
+        return "failed", "Interface absente; aucune action exécutée."
+    interface = parameters.get("interface")
+    if (
+        not isinstance(interface, str)
+        or not _NETWORK_INTERFACE.fullmatch(interface)
+        or interface not in _repairable_network_interfaces()
+        or interface == _api_network_interface()
+    ):
+        return "failed", "Interface non autorisée; aucune action exécutée."
+
+    status, result = _run_linux_helper(
+        ["reconfigure-interface", "--interface", interface],
+        timeout=30,
+    )
+    if status != "success":
+        return "failed", f"Non résolu : reconfiguration refusée ou échouée."
+
+    try:
+        report = collect_data_report()
+    except Exception:
+        return "failed", "Non résolu : vérification de l’adresse impossible."
+
+    network = report.get("network")
+    if network is None:
+        metrics = report.get("metrics")
+        network = metrics.get("network") if isinstance(metrics, dict) else None
+    interfaces = network.get("interfaces") if isinstance(network, dict) else None
+    if not isinstance(interfaces, list):
+        return "failed", "Non résolu : données réseau indisponibles."
+    for item in interfaces:
+        if not isinstance(item, dict) or item.get("name") != interface:
+            continue
+        ipv4_addresses = item.get("ipv4_addresses")
+        gateway = item.get("gateway")
+        has_ipv4 = (
+            isinstance(ipv4_addresses, list)
+            and any(isinstance(address, str) and address for address in ipv4_addresses)
+        )
+        if has_ipv4 and gateway:
+            return "success", f"Résolu : {interface} possède une adresse IPv4 et une passerelle."
+        return "failed", "Non résolu : adresse IPv4 ou passerelle toujours absente."
+    return "failed", "Non résolu : interface introuvable après reconfiguration."
 
 
 def _execute_linux_action(action_type, parameters):
@@ -1085,6 +1318,7 @@ def _chat_context(alert_id, status=None):
     return {
         "timestamp": report.get("timestamp"),
         "simulation": False,
+        "network_diagnostics": app.state.network_last_diagnostics,
         "metrics": {
             "cpu_usage_percent": (
                 metrics.get("cpu", {}).get("usage_percent")
@@ -1698,6 +1932,59 @@ def _execute_chat_tool(name, arguments, context):
                 if isinstance(incident, dict)
             ][:10],
         }
+    if name == "get_network_diagnostics":
+        diagnostics = context.get("network_diagnostics")
+        if not isinstance(diagnostics, dict):
+            return {"diagnostics": None}
+        safe_diagnoses = []
+        for diagnosis in diagnostics.get("diagnoses", [])[:10]:
+            if not isinstance(diagnosis, dict):
+                continue
+            interface = diagnosis.get("interface")
+            gateway = diagnosis.get("gateway")
+            safe_diagnoses.append(
+                {
+                    "interface": (
+                        {
+                            "name": interface.get("name"),
+                            "is_up": interface.get("is_up"),
+                            "ipv4": interface.get("ipv4"),
+                            "mac_address": interface.get("mac_address"),
+                            "gateway": interface.get("gateway"),
+                        }
+                        if isinstance(interface, dict)
+                        else None
+                    ),
+                    "gateway_test": (
+                        {
+                            "reachable": gateway.get("reachable"),
+                            "packet_loss_percent": gateway.get("packet_loss_percent"),
+                            "latency_avg_ms": gateway.get("latency_avg_ms"),
+                        }
+                        if isinstance(gateway, dict)
+                        else None
+                    ),
+                    "internet": [
+                        {
+                            "destination": result.get("destination"),
+                            "reachable": result.get("reachable"),
+                            "packet_loss_percent": result.get("packet_loss_percent"),
+                            "latency_avg_ms": result.get("latency_avg_ms"),
+                        }
+                        for result in diagnosis.get("internet", [])[:4]
+                        if isinstance(result, dict)
+                    ],
+                    "dns": diagnosis.get("dns"),
+                    "priority": diagnosis.get("priority"),
+                    "cause": diagnosis.get("cause"),
+                    "confidence": diagnosis.get("confidence"),
+                    "solution": diagnosis.get("solution"),
+                }
+            )
+        return {
+            "timestamp": diagnostics.get("timestamp"),
+            "diagnoses": safe_diagnoses,
+        }
     if name == "get_alerts":
         alerts = context.get("alerts", [])
         return {
@@ -2302,6 +2589,10 @@ def _investigation_prompt():
         "Enquête cette alerte NODEX et rédige un rapport en français avec ces "
         "rubriques : Constat, Chronologie, Preuves, Cause probable (avec un "
         "niveau de confiance faible/moyen/élevé), Solution. Pour chaque preuve, "
+        "sans salutation, limite le résumé à 5 lignes maximum et utilise les "
+        "heures au format local à deux chiffres (22:17). "
+        "Pour une alerte d’adressage IP, vérifie uniquement l’état d’interface, "
+        "l’adresse IPv4 et la passerelle dans les données disponibles. "
         "cite le nom exact de l'outil d'origine. Si les éléments ne permettent "
         "pas d'établir une cause, écris exactement « cause non déterminée » "
         "avec une confiance faible. N'invente ni événement, ni heure, ni "
@@ -2655,6 +2946,10 @@ def _build_server_status(include_agent_context=False):
             }
         )
 
+    network_monitor = _maybe_network_monitor(report)
+    network_alerts = network_monitor["alerts"]
+    log_alerts.extend(network_alerts)
+
     _attach_action_proposals(log_alerts)
     _attach_agent_analyses(log_alerts)
 
@@ -2680,6 +2975,10 @@ def _build_server_status(include_agent_context=False):
         "alerts": public_alerts,
         "alerts_error": log_alerts_error,
         "action_history": action_history,
+        "network_diagnostics": app.state.network_last_diagnostics,
+        "network_history": (
+            app.state.network_incident_manager.history[-_ACTION_HISTORY_LIMIT:]
+        ),
     }
 
 

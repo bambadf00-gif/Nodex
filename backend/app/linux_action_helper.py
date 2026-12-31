@@ -19,6 +19,7 @@ except ImportError:
 _SESSION_ID = re.compile(r"^[0-9]{1,12}$")
 _USERNAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,31}\$?$")
 _NFT_TABLE = ("inet", "nodex_agent")
+_INTERFACE = re.compile(r"^[A-Za-z0-9_.:-]{1,32}$")
 
 
 class HelperError(RuntimeError):
@@ -416,6 +417,44 @@ def terminate_ssh_session(session_id, username, source_ip):
     return "Session SSH terminée."
 
 
+def reconfigure_interface(interface):
+    if not isinstance(interface, str) or not _INTERFACE.fullmatch(interface):
+        raise HelperError("Interface invalide.")
+
+    configured = os.environ.get("NODEX_REPAIRABLE_INTERFACES", "")
+    if not configured:
+        try:
+            configured = open(
+                "/etc/nodex/repairable_interfaces",
+                encoding="utf-8",
+            ).read()
+        except OSError:
+            configured = ""
+    repairable = {
+        name.strip()
+        for name in configured.split(",")
+        if name.strip()
+    }
+    api_interface = os.environ.get("NODEX_API_INTERFACE", "").strip()
+    if not api_interface:
+        try:
+            api_interface = open(
+                "/etc/nodex/api_interface",
+                encoding="utf-8",
+            ).read().strip()
+        except OSError:
+            api_interface = ""
+    if interface not in repairable:
+        raise HelperError("Interface absente de la liste autorisée.")
+    if interface == api_interface:
+        raise HelperError("L’interface portant l’API ne peut pas être reconfigurée.")
+
+    result = _run(["/usr/bin/networkctl", "reconfigure", interface], timeout=30)
+    if result.returncode != 0:
+        raise HelperError("networkctl a refusé la reconfiguration.")
+    return f"Reconfiguration demandée pour {interface}."
+
+
 def _parser():
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="action", required=True)
@@ -437,6 +476,9 @@ def _parser():
 
     lock = subparsers.add_parser("lock-password")
     lock.add_argument("--username", required=True)
+
+    reconfigure = subparsers.add_parser("reconfigure-interface")
+    reconfigure.add_argument("--interface", required=True)
     return parser
 
 
@@ -470,6 +512,8 @@ def _dispatch(arguments):
         return block_ssh_ip(arguments.source_ip)
     if arguments.action == "lock-password":
         return lock_password(arguments.username)
+    if arguments.action == "reconfigure-interface":
+        return reconfigure_interface(arguments.interface)
     raise HelperError("Action non autorisée.")
 
 

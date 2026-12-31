@@ -93,6 +93,23 @@ en lecture seule; il valide strictement leurs paramètres. N'accorde pas au
 compte de l'API d'autres droits sudo généraux. Si le helper ou les privilèges
 manquent, l'action échoue explicitement sans commande de repli.
 
+Pour la reconfiguration réseau, configure les interfaces autorisées dans
+`/etc/nodex/repairable_interfaces` (une seule par ligne) et définis
+l'interface portant l'API dans `/etc/nodex/api_interface`. L'interface API est
+toujours exclue des propositions.
+
+Ajoute une règle sudoers exacte pour chaque interface autorisée. Exemple pour
+le compte `nodexserverur` et l'interface secondaire `eth1` :
+
+```text
+nodexserverur ALL=(root) NOPASSWD: /usr/local/libexec/nodex-action-helper reconfigure-interface --interface eth1
+```
+
+La même règle peut être répétée pour d'autres interfaces. Le backend fournit
+la commande visible `sudo -n /usr/bin/networkctl reconfigure <interface>`,
+mais l'action est exécutée par le helper, sans shell, après validation du nom
+d'interface et de l'allowlist côté serveur.
+
 Le dashboard envoie uniquement un identifiant de proposition et `approve` ou
 `reject` à `POST /api/v1/actions/decide`, avec le jeton Bearer. Chaque
 proposition est consommée une seule fois. Les décisions et résultats masqués
@@ -271,6 +288,28 @@ Après le démarrage du bot, envoyez-lui `/start` en conversation privée, récu
 votre ID numérique Telegram puis enregistrez-le dans la section Telegram du
 dashboard. Pour le conserver après redémarrage, exportez aussi
 `NODEX_TELEGRAM_ADMIN_USER_ID` avant de lancer Uvicorn.
+
+## Surveillance réseau
+
+Le module de connectivité réseau est en lecture seule. Il vérifie les interfaces,
+la passerelle, plusieurs destinations Internet et, si configuré, un nom DNS.
+
+Variables facultatives :
+
+```bash
+export NODEX_NETWORK_DESTINATIONS="1.1.1.1,8.8.8.8"
+export NODEX_NETWORK_DNS_HOST="example.com"
+```
+
+La vérification est limitée aux adresses IP valides configurées dans
+`NODEX_NETWORK_DESTINATIONS`. Elle utilise `ip` ou `nmcli` lorsqu'ils sont
+disponibles et `ping` avec des arguments fixes, sans `shell=True`. Les alertes
+restent en P2/P3 tant que l'anomalie est observée et sont résolues
+automatiquement au retour à la normale.
+
+Cette première version ne propose aucune modification réseau automatique.
+La protection de l'interface API reste conservée dans
+`NODEX_API_INTERFACE` ou `/etc/nodex/api_interface`.
 
 ## Historique et limites
 
