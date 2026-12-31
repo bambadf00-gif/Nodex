@@ -58,6 +58,7 @@ from backend.app.services.telegram_service import (
     TelegramUnavailable,
 )
 from backend.app.services.system_context_service import SystemContextService
+from backend.app.services.network_service import NetworkService
 from nodex_engine.analysis import analyze_report
 from nodex_engine.collector.processes import collect_processes_info
 from nodex_engine.processing import collect_data_report
@@ -617,151 +618,24 @@ def _api_network_interface():
         return ""
 
 
+def _network_service():
+    return NetworkService(
+        app_state=app.state,
+        repairable_network_interfaces=_repairable_network_interfaces,
+        api_network_interface=_api_network_interface,
+        run_network_diagnostics=run_network_diagnostics,
+        dns_monitor=app.state.dns_monitor,
+        performance_monitor=app.state.performance_monitor,
+        network_check_interval=_NETWORK_CHECK_INTERVAL_SECONDS,
+    )
+
+
 def _network_address_alerts(report):
-    """Crée des alertes P2 pour les défauts d'adressage configurés."""
-    metrics = report.get("metrics")
-    network = metrics.get("network") if isinstance(metrics, dict) else None
-    if network is None:
-        network = report.get("network")
-    interfaces = network.get("interfaces") if isinstance(network, dict) else None
-    if not isinstance(interfaces, list):
-        return []
-
-    repairable = set(_repairable_network_interfaces())
-    api_interface = _api_network_interface()
-    alerts = []
-    for interface in interfaces:
-        if not isinstance(interface, dict):
-            continue
-        name = interface.get("name")
-        if name == "lo":
-            continue
-        if (
-            not isinstance(name, str)
-            or name not in repairable
-            or name == api_interface
-        ):
-            continue
-
-        problems = []
-        if interface.get("is_up") is False:
-            problems.append("interface désactivée")
-        ipv4 = interface.get("ipv4_addresses")
-        if not isinstance(ipv4, list) or not any(
-            isinstance(address, str) and address for address in ipv4
-        ):
-            problems.append("aucune adresse IPv4")
-        if not interface.get("gateway"):
-            problems.append("passerelle absente")
-        if not problems:
-            continue
-
-        evidence = (
-            f"Interface {name} : "
-            + ", ".join(problems)
-            + "."
-        )
-        alerts.append(
-            {
-                "id": f"network-address-{name}",
-                "title": f"Adressage IP défectueux sur {name}",
-                "severity": "high",
-                "priority": "P2",
-                "date": datetime.now(timezone.utc).isoformat(),
-                "count": 1,
-                "evidence": evidence,
-                "recommendation": (
-                    "Vérifier puis reconfigurer uniquement cette interface "
-                    "après validation de l’administrateur."
-                ),
-                "kind": "network_address",
-                "action_type": "network_reconfigure",
-                "agent_context": {
-                    "interface": name,
-                    "problems": problems,
-                },
-            }
-        )
-    return alerts
+    return _network_service().address_alerts(report)
 
 
 def _maybe_network_monitor(report):
-    """Runs the read-only network monitor on a bounded interval."""
-    now = time.monotonic()
-    try:
-        check_interval = float(
-            os.environ.get(
-                "NODEX_NETWORK_MONITOR_INTERVAL",
-                str(_NETWORK_CHECK_INTERVAL_SECONDS),
-            )
-        )
-        if not 5 <= check_interval <= 3600:
-            check_interval = float(_NETWORK_CHECK_INTERVAL_SECONDS)
-    except ValueError:
-        check_interval = float(_NETWORK_CHECK_INTERVAL_SECONDS)
-    if now - app.state.network_last_check < check_interval:
-        return {
-            "diagnostics": app.state.network_last_diagnostics,
-            "performance": app.state.performance_last_measurement,
-            "alerts": [
-                state["incident"]
-                for state in app.state.network_incident_manager.active.values()
-            ],
-            "history": app.state.network_incident_manager.history,
-        }
-
-    app.state.network_last_check = now
-    metrics = report.get("metrics")
-    network = metrics.get("network") if isinstance(metrics, dict) else None
-    if network is None:
-        network = report.get("network")
-    if not isinstance(network, dict):
-        network = {}
-
-    diagnostics = run_network_diagnostics(network)
-    app.state.network_last_diagnostics = diagnostics
-    dns_interface = _api_network_interface() or None
-    dns_measurement = app.state.dns_monitor.run(interface=dns_interface)
-    app.state.dns_last_measurement = dns_measurement
-    dns_diagnosis = dns_measurement["diagnosis"]
-    if dns_diagnosis["priority"] != "P4" or (
-        "panne" in dns_diagnosis["cause"].casefold()
-        or "serveur" in dns_diagnosis["cause"].casefold()
-        or "dns" in dns_diagnosis["cause"].casefold()
-        and "fonctionnel" not in dns_diagnosis["cause"].casefold()
-    ):
-        dns_interface_data = {
-            "name": dns_interface or "dns",
-            "ipv4": [],
-            "mac_address": None,
-            "gateway": None,
-        }
-        diagnostics["diagnoses"].append(
-            {
-                "incident_id": "dns-connectivity",
-                "interface": dns_interface_data,
-                "gateway": {},
-                "internet": [],
-                "dns": dns_diagnosis,
-                "priority": dns_diagnosis["priority"],
-                "cause": dns_diagnosis["cause"],
-                "confidence": dns_diagnosis["confidence"],
-                "solution": dns_diagnosis["solution"],
-                "timestamp": dns_measurement["timestamp"],
-                "kind": "dns",
-                "dns": dns_measurement,
-            }
-        )
-    performance = app.state.performance_monitor.run(report)
-    app.state.performance_last_measurement = performance
-    diagnostics["diagnoses"].extend(performance["diagnoses"])
-    update = app.state.network_incident_manager.update(diagnostics)
-    return {
-        "diagnostics": diagnostics,
-        "alerts": update["alerts"],
-        "resolved": update["resolved"],
-        "history": update["history"],
-    }
+    return _network_service().monitor(report)
 
 
 def _nginx_service_state(report):
