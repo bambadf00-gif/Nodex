@@ -55,6 +55,7 @@ from backend.app.services.action_proposal_service import ActionProposalService
 from backend.app.services.settings_service import SettingsService
 from backend.app.services.settings_api_service import SettingsApiService
 from backend.app.services.chat_workflow_service import ChatWorkflowService
+from backend.app.services.worker_lifecycle_service import WorkerLifecycleService
 from backend.app.services.telegram_service import (
     TelegramService,
     TelegramUnavailable,
@@ -69,14 +70,7 @@ from nodex_engine.processing import collect_data_report
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     _ensure_runtime_settings_loaded()
-    stop_event = Event()
-    application.state.telegram_stop_event = stop_event
-    application.state.telegram_thread = None
-    analysis_stop_event = Event()
-    application.state.agent_analysis_stop_event = analysis_stop_event
-    application.state.agent_analysis_thread = None
-    application.state.agent_analysis_queue = Queue()
-    application.state.agent_analysis_queue_thread = None
+    _worker_lifecycle_service().startup(application)
     _start_agent_analysis_worker()
     _start_agent_analysis_queue_worker()
     if os.environ.get("NODEX_TELEGRAM_BOT_TOKEN"):
@@ -84,23 +78,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        stop_event.set()
-        analysis_stop_event.set()
-        worker = application.state.telegram_thread
-        if worker is not None:
-            worker.join(timeout=1)
-        analysis_worker = application.state.agent_analysis_thread
-        if analysis_worker is not None:
-            analysis_worker.join(timeout=1)
-        application.state.agent_analysis_queue.put(None)
-        analysis_queue_thread = application.state.agent_analysis_queue_thread
-        if analysis_queue_thread is not None:
-            analysis_queue_thread.join(timeout=1)
-        application.state.telegram_stop_event = None
-        application.state.telegram_thread = None
-        application.state.agent_analysis_stop_event = None
-        application.state.agent_analysis_thread = None
-        application.state.agent_analysis_queue_thread = None
+        _worker_lifecycle_service().shutdown(application)
 
 
 app = FastAPI(
@@ -146,55 +124,23 @@ app.state.performance_monitor = PerformanceMonitor(history_limit=100)
 app.state.performance_last_measurement = None
 
 
+def _worker_lifecycle_service():
+    return WorkerLifecycleService()
+
+
 def _start_telegram_worker():
-    stop_event = app.state.telegram_stop_event
-    thread = app.state.telegram_thread
-    if stop_event is None or stop_event.is_set():
-        return
-    if thread is not None and thread.is_alive():
-        return
-    thread = Thread(
-        target=_telegram_worker,
-        args=(stop_event,),
-        name="nodex-telegram-bot",
-        daemon=True,
-    )
-    app.state.telegram_thread = thread
-    thread.start()
+    _worker_lifecycle_service().start_telegram(app, _telegram_worker)
 
 
 def _start_agent_analysis_worker():
-    stop_event = app.state.agent_analysis_stop_event
-    thread = app.state.agent_analysis_thread
-    if stop_event is None or stop_event.is_set():
-        return
-    if thread is not None and thread.is_alive():
-        return
-    thread = Thread(
-        target=_agent_analysis_worker,
-        args=(stop_event,),
-        name="nodex-agent-analysis",
-        daemon=True,
-    )
-    app.state.agent_analysis_thread = thread
-    thread.start()
+    _worker_lifecycle_service().start_analysis(app, _agent_analysis_worker)
 
 
 def _start_agent_analysis_queue_worker():
-    stop_event = app.state.agent_analysis_stop_event
-    thread = app.state.agent_analysis_queue_thread
-    if stop_event is None or stop_event.is_set():
-        return
-    if thread is not None and thread.is_alive():
-        return
-    thread = Thread(
-        target=_agent_analysis_queue_worker,
-        args=(stop_event,),
-        name="nodex-agent-analysis-queue",
-        daemon=True,
+    _worker_lifecycle_service().start_analysis_queue(
+        app,
+        _agent_analysis_queue_worker,
     )
-    app.state.agent_analysis_queue_thread = thread
-    thread.start()
 
 
 _logger = logging.getLogger(__name__)
