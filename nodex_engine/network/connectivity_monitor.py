@@ -51,6 +51,8 @@ def run_network_diagnostics(network_report, now=None):
                 "timestamp": timestamp.isoformat(),
             }
         )
+        if interface["name"] == "lo":
+            continue
         dhcp = collect_dhcp(interface["name"])
         dhcp_diagnosis = correlate_dhcp(dhcp)
         dhcp_issue = dhcp_diagnosis["priority"] != "P4"

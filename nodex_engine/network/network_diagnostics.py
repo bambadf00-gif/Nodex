@@ -17,6 +17,20 @@ def correlate(interface, gateway_result, internet_results, dns_result=None):
             "confidence": "high",
             "solution": "Vérifier l'interface loopback et les paramètres réseau locaux.",
         }
+    if name == "lo":
+        if not ipv4 or "127.0.0.1" not in ipv4:
+            return {
+                "priority": "P1",
+                "cause": "Loopback actif sans adresse 127.0.0.1.",
+                "confidence": "high",
+                "solution": "Vérifier l'interface loopback et la configuration localhost.",
+            }
+        return {
+            "priority": "P4",
+            "cause": "Loopback opérationnel.",
+            "confidence": "high",
+            "solution": "Continuer la surveillance locale.",
+        }
     if is_up is False:
         return {
             "priority": "P2",

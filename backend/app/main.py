@@ -630,6 +630,7 @@ def _repairable_network_interfaces():
         if name
         and _NETWORK_INTERFACE.fullmatch(name)
         and name != api_interface
+        and name != "lo"
     ]
 
 
@@ -663,6 +664,8 @@ def _network_address_alerts(report):
         if not isinstance(interface, dict):
             continue
         name = interface.get("name")
+        if name == "lo":
+            continue
         if (
             not isinstance(name, str)
             or name not in repairable

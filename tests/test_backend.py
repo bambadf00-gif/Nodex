@@ -995,6 +995,32 @@ def test_chat_ip_block_check_is_read_only(monkeypatch):
     assert calls == [["check-ssh-ip", "--source-ip", "192.168.85.1"]]
 
 
+def test_loopback_is_excluded_from_address_reconfiguration_alerts(monkeypatch):
+    monkeypatch.setattr(main, "_repairable_network_interfaces", lambda: ["lo", "ens33"])
+    monkeypatch.setattr(main, "_api_network_interface", lambda: "")
+    report = {
+        "metrics": {
+            "network": {
+                "interfaces": [
+                    {
+                        "name": "lo",
+                        "is_up": True,
+                        "ipv4_addresses": ["127.0.0.1"],
+                        "gateway": None,
+                    },
+                    {
+                        "name": "ens33",
+                        "is_up": True,
+                        "ipv4_addresses": ["192.168.85.129"],
+                        "gateway": "192.168.85.2",
+                    },
+                ]
+            }
+        }
+    }
+    assert main._network_address_alerts(report) == []
+
+
 def test_explicit_tool_request_is_executed_by_backend(monkeypatch):
     seen_context = {}
 

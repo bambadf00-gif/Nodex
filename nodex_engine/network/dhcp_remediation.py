@@ -34,6 +34,7 @@ def interface_allowlist():
         if name
         and _INTERFACE.fullmatch(name)
         and name != api_interface
+        and name != "lo"
     ]
 
 

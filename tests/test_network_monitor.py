@@ -78,6 +78,16 @@ def test_gateway_absent():
     assert "passerelle" in result["cause"].lower()
 
 
+def test_loopback_does_not_require_gateway():
+    result = correlate(
+        interface(name="lo", ipv4=["127.0.0.1"], is_up=True),
+        gateway(reachable=False),
+        internet(False),
+    )
+    assert result["priority"] == "P4"
+    assert "Loopback" in result["cause"]
+
+
 def test_gateway_inaccessible():
     result = correlate(interface(), gateway(reachable=False), internet(False))
     assert result["priority"] == "P2"
@@ -143,6 +153,21 @@ def test_interface_detector_uses_validated_names():
         }
     )
     assert [item["name"] for item in detected] == ["eth0"]
+
+
+def test_loopback_dhcp_correlation_is_not_a_dhcp_issue():
+    from nodex_engine.network.dhcp_diagnostics import correlate_dhcp
+
+    result = correlate_dhcp(
+        {
+            "interface": "lo",
+            "addresses": "127.0.0.1/8",
+            "routes": "",
+            "link": "state UNKNOWN",
+        }
+    )
+    assert result["priority"] == "P4"
+    assert "DHCP requis" in result["cause"]
 
 
 def test_manager_deduplicates_updates_and_closes_recovery():

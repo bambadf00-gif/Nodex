@@ -28,6 +28,22 @@ def _is_default_route(route_text):
 
 def correlate_dhcp(dhcp):
     interface = dhcp.get("interface", "unknown")
+    if interface == "lo":
+        return {
+            "interface": interface,
+            "manager": "loopback",
+            "addresses": _ipv4_addresses(dhcp.get("addresses", "")),
+            "gateway": None,
+            "dns_configured": False,
+            "lease": {},
+            "dhcp_log": {},
+            "conflict": {"suspected": False, "evidence": []},
+            "priority": "P4",
+            "cause": "Loopback local, aucun DHCP requis.",
+            "confidence": "high",
+            "evidence": "L'interface lo utilise localhost et ne doit pas avoir de passerelle DHCP.",
+            "solution": "Continuer la surveillance du loopback.",
+        }
     addresses = _ipv4_addresses(dhcp.get("addresses", ""))
     route_text = dhcp.get("routes", "")
     link_text = dhcp.get("link", "")
