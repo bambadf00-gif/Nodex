@@ -79,6 +79,9 @@ propriétaire root et des permissions non modifiables par le compte de l'API :
 
 ```sh
 sudo install -o root -g root -m 0755 backend/app/linux_action_helper.py /usr/local/libexec/nodex-action-helper
+sudo install -o root -g root -m 0644 backend/app/helper_core.py /usr/local/libexec/helper_core.py
+sudo install -o root -g root -m 0644 backend/app/helper_firewall.py /usr/local/libexec/helper_firewall.py
+sudo install -o root -g root -m 0644 backend/app/helper_actions.py /usr/local/libexec/helper_actions.py
 ```
 
 Ajoute ensuite une règle sudoers dédiée avec `visudo` (remplace `nodex` par le
