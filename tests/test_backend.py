@@ -86,6 +86,8 @@ def reset_api_state(monkeypatch, tmp_path):
     )
     app_state.network_last_check = main.time.monotonic()
     app_state.network_last_diagnostics = None
+    app_state.dns_monitor = main.DNSMonitor(history_limit=100)
+    app_state.dns_last_measurement = None
     monkeypatch.setenv("NODEX_API_TOKEN", API_TOKEN)
     monkeypatch.setenv(
         "NODEX_CHAT_MEMORY_DB",
@@ -927,6 +929,7 @@ def test_chat_uses_masked_server_context_and_fixed_system_instructions(
         "get_status",
         "get_network_diagnostics",
         "get_dhcp_diagnostics",
+        "get_dns_diagnostics",
         "get_alerts",
         "get_recent_errors",
         "get_service_status",
@@ -2349,3 +2352,17 @@ def test_dhcp_renewal_proposal_requires_policy(monkeypatch):
         "Renouvellement DHCP autorisé"
     )
     assert "action" not in blocked_alert
+
+
+def test_dns_cache_flush_proposal_requires_policy(monkeypatch):
+    monkeypatch.setenv("NODEX_DNS_CACHE_REMEDIATION", "true")
+    alert = {
+        "id": "dns-connectivity",
+        "kind": "dns",
+        "agent_context": {"kind": "dns"},
+    }
+
+    main._attach_action_proposals([alert])
+
+    assert alert["action"]["command"] == "Vidage du cache DNS via resolvectl"
+    assert alert["action"]["proposal_id"]

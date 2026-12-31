@@ -8,6 +8,10 @@ from nodex_engine.network.dhcp_diagnostics import correlate_dhcp
 from nodex_engine.network.dhcp_log_analyzer import analyze_dhcp_logs
 from nodex_engine.network.dhcp_lease_analyzer import analyze_lease
 from nodex_engine.network.dhcp_remediation import interface_allowlist, renewal_allowed
+from nodex_engine.network.dns_diagnostics import correlate_dns
+from nodex_engine.network.dns_performance_analyzer import analyze_dns_results
+from nodex_engine.network.dns_log_analyzer import analyze_dns_logs
+from nodex_engine.network.dns_resolver_checker import _dns_query
 
 
 def interface(name="eth0", is_up=True, ipv4=None, mac="00:11:22:33:44:55", gateway="192.0.2.1"):
@@ -293,3 +297,162 @@ def test_dhcp_renewal_policy(monkeypatch):
     monkeypatch.setenv("NODEX_API_INTERFACE", "eth0")
     assert renewal_allowed("eth1") is True
     assert renewal_allowed("eth0") is False
+
+
+def dns_config(nameservers=None):
+    return {
+        "nameservers": nameservers if nameservers is not None else ["192.0.2.53"],
+        "search_domains": ["example.local"],
+        "manager": "NetworkManager",
+        "resolved_active": True,
+    }
+
+
+def dns_result(resolved=True, code="NOERROR", latency=20.0, server=None):
+    return {
+        "server": server,
+        "domain": "example.com",
+        "resolved": resolved,
+        "response_code": code,
+        "latency_ms": latency,
+        "addresses": ["203.0.113.10"] if resolved else [],
+        "error": None if resolved else f"Erreur {code}.",
+    }
+
+
+def test_dns_functional():
+    domain = [dns_result()]
+    server = [dns_result(server="192.0.2.53")]
+    performance = analyze_dns_results(domain + server)
+    result = correlate_dns(dns_config(), domain, server, performance)
+    assert result["priority"] == "P4"
+    assert "DNS fonctionnel" in result["cause"]
+
+
+def test_dns_not_configured():
+    result = correlate_dns(
+        dns_config(nameservers=[]),
+        [],
+        [],
+        analyze_dns_results([]),
+    )
+    assert result["priority"] == "P2"
+    assert "non configurés" in result["cause"]
+
+
+def test_dns_nxdomain():
+    result = correlate_dns(
+        dns_config(),
+        [dns_result(False, "NXDOMAIN")],
+        [dns_result(False, "NXDOMAIN", server="192.0.2.53")],
+        analyze_dns_results([dns_result(False, "NXDOMAIN")]),
+    )
+    assert result["priority"] == "P4"
+    assert "NXDOMAIN" in result["cause"]
+
+
+def test_dns_servfail():
+    result = correlate_dns(
+        dns_config(),
+        [dns_result(False, "SERVFAIL")],
+        [dns_result(False, "SERVFAIL", server="192.0.2.53")],
+        analyze_dns_results([dns_result(False, "SERVFAIL")]),
+    )
+    assert result["priority"] == "P2"
+    assert "SERVFAIL" in result["cause"]
+
+
+def test_dns_refused():
+    result = correlate_dns(
+        dns_config(),
+        [dns_result(False, "REFUSED")],
+        [dns_result(False, "REFUSED", server="192.0.2.53")],
+        analyze_dns_results([dns_result(False, "REFUSED")]),
+    )
+    assert result["priority"] == "P2"
+    assert "REFUSED" in result["cause"]
+
+
+def test_dns_timeout():
+    result = correlate_dns(
+        dns_config(),
+        [dns_result(False, "TIMEOUT")],
+        [dns_result(False, "TIMEOUT", server="192.0.2.53")],
+        analyze_dns_results([dns_result(False, "TIMEOUT")]),
+    )
+    assert result["priority"] == "P2"
+    assert "injoignables" in result["cause"]
+
+
+def test_dns_slow():
+    result = correlate_dns(
+        dns_config(),
+        [dns_result(True, "NOERROR", 300.0)],
+        [dns_result(True, "NOERROR", 300.0, "192.0.2.53")],
+        analyze_dns_results(
+            [dns_result(True, "NOERROR", 300.0)],
+            latency_threshold_ms=150,
+        ),
+    )
+    assert result["priority"] == "P3"
+    assert "Latence" in result["cause"]
+
+
+def test_dns_intermittent():
+    performance = analyze_dns_results([
+        dns_result(True),
+        dns_result(False, "TIMEOUT"),
+    ])
+    result = correlate_dns(
+        dns_config(),
+        [
+            dns_result(True),
+            dns_result(False, "TIMEOUT"),
+        ],
+        [],
+        performance,
+    )
+    assert result["priority"] == "P3"
+    assert "intermittente" in result["cause"]
+
+
+def test_dns_secondary_server_available():
+    result = correlate_dns(
+        dns_config(["192.0.2.53", "192.0.2.54"]),
+        [dns_result(True), dns_result(False, "TIMEOUT")],
+        [
+            dns_result(True, "NOERROR", 20.0, "192.0.2.54"),
+            dns_result(False, "TIMEOUT", None, "192.0.2.53"),
+        ],
+        analyze_dns_results([]),
+    )
+    assert result["priority"] == "P2"
+    assert "secondaire" in result["cause"]
+
+
+def test_dns_log_analyzer():
+    logs = analyze_dns_logs(
+        "systemd-resolved: Timeout DNS\n"
+        "NetworkManager: DNS SERVFAIL\n"
+        "systemd-resolved started",
+    )
+    assert "timeout" in logs["events"]
+    assert "servfail" in logs["events"]
+
+
+def test_dns_udp_timeout(monkeypatch):
+    import socket
+
+    class FakeSocket:
+        def settimeout(self, _timeout):
+            pass
+        def sendto(self, *_args):
+            pass
+        def recvfrom(self, _size):
+            raise socket.timeout()
+        def close(self):
+            pass
+
+    monkeypatch.setattr(socket, "socket", lambda *_args: FakeSocket())
+    result = _dns_query("192.0.2.53", "example.com", 1)
+    assert result["response_code"] == "TIMEOUT"

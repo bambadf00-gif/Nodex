@@ -20,7 +20,10 @@ class NetworkIncidentManager:
         for diagnosis in diagnostics.get("diagnoses", []):
             if not isinstance(diagnosis, dict):
                 continue
-            if diagnosis.get("priority") == "P4" and diagnosis.get("cause") == "Aucune panne majeure observée.":
+            if diagnosis.get("priority") == "P4" and diagnosis.get("cause") in (
+                "Aucune panne majeure observée.",
+                "DNS fonctionnel, aucune anomalie majeure observée.",
+            ):
                 continue
             interface = diagnosis.get("interface")
             if not isinstance(interface, dict):
@@ -29,7 +32,7 @@ class NetworkIncidentManager:
             if not isinstance(name, str):
                 continue
 
-            incident_id = f"network-connectivity-{name}"
+            incident_id = diagnosis.get("incident_id") or f"network-connectivity-{name}"
             current_ids.add(incident_id)
             existing = self.active.get(incident_id)
             streak = existing.get("streak", 0) + 1 if existing else 1
@@ -50,6 +53,14 @@ class NetworkIncidentManager:
                     f"Gestionnaire {dhcp.get('manager', 'unknown')}. "
                     f"Serveurs DHCP {', '.join(dhcp.get('dhcp_log', {}).get('servers', [])) or 'non identifiés'}."
                 )
+            elif diagnosis.get("kind") == "dns":
+                dns = diagnosis.get("dns", {})
+                config = dns.get("configuration", {})
+                evidence = (
+                    f"DNS sur {name} : "
+                    f"serveurs {', '.join(config.get('nameservers', [])) or 'non configurés'}; "
+                    f"{diagnosis['cause']}"
+                )
             else:
                 evidence = (
                     f"Interface {name} : "
@@ -64,7 +75,11 @@ class NetworkIncidentManager:
             }
             incident = {
                 "id": incident_id,
-                "title": f"Connectivité réseau dégradée sur {name}",
+                "title": (
+                    f"Problème DNS sur {name}"
+                    if diagnosis.get("kind") == "dns"
+                    else f"Connectivité réseau dégradée sur {name}"
+                ),
                 "severity": {
                     "P1": "critical",
                     "P2": "high",
@@ -76,7 +91,11 @@ class NetworkIncidentManager:
                 "count": streak,
                 "evidence": evidence,
                 "recommendation": diagnosis["solution"],
-                "kind": "network_connectivity",
+                "kind": (
+                    "dns"
+                    if diagnosis.get("kind") == "dns"
+                    else "network_connectivity"
+                ),
                 "action_type": None,
                 "agent_context": {
                     "interface": name,
@@ -89,6 +108,7 @@ class NetworkIncidentManager:
                     "status": status,
                     "kind": diagnosis.get("kind", "network_connectivity"),
                     "dhcp": diagnosis.get("dhcp"),
+                    "dns": diagnosis.get("dns"),
                 },
             }
             self.active[incident_id] = {

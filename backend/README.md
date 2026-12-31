@@ -336,6 +336,39 @@ Après validation, le helper exécute uniquement `networkctl renew` ou
 nouveau IPv4, passerelle et configuration. Sans cette allowlist, aucune
 proposition DHCP de modification n'est créée.
 
+## Diagnostic DNS
+
+Le module DNS collecte `/etc/resolv.conf`, `resolvectl`, `nmcli`,
+`systemctl status systemd-resolved` et les journaux DNS sur une fenêtre
+bornée. Il teste plusieurs domaines avec `getent` et plusieurs résolveurs
+par une requête UDP DNS standard.
+
+Variables facultatives :
+
+```bash
+export NODEX_DNS_CHECK_DOMAINS="google.com,cloudflare.com,example.com"
+export NODEX_DNS_ALT_SERVERS="1.1.1.1,8.8.8.8"
+export NODEX_DNS_LATENCY_THRESHOLD_MS="150"
+```
+
+Le vidage du cache DNS n'est pas automatique. Pour autoriser une proposition
+humaine, activez explicitement :
+
+```bash
+export NODEX_DNS_CACHE_REMEDIATION=true
+```
+
+Règle sudoers exacte :
+
+```text
+nodexserverur ALL=(root) NOPASSWD: /usr/local/libexec/nodex-action-helper flush-dns-cache
+```
+
+Après validation, le helper exécute seulement `resolvectl flush-caches`
+lorsqu'il est disponible. Les modifications de serveurs DNS,
+`/etc/resolv.conf`, NetworkManager et systemd-resolved restent interdites
+sans une future validation humaine dédiée.
+
 ## Historique et limites
 
 L'API garde en mémoire les deux rapports précédents nécessaires à la règle

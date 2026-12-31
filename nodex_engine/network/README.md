@@ -16,6 +16,13 @@ Ce module réalise des diagnostics réseau en lecture seule.
 - `dhcp_lease_analyzer.py` : analyse les informations de bail.
 - `dhcp_diagnostics.py` : corrèle les anomalies DHCP.
 - `dhcp_remediation.py` : définit l'allowlist de renouvellement préautorisé.
+- `dns_config_detector.py` : lit la configuration DNS.
+- `dns_resolver_checker.py` : teste domaines et serveurs DNS.
+- `dns_performance_analyzer.py` : mesure échecs, latence et intermittence.
+- `dns_log_analyzer.py` : analyse les journaux DNS en lecture limitée.
+- `dns_diagnostics.py` : corrèle les faits DNS.
+- `dns_monitor.py` : orchestre la surveillance DNS.
+- `dns_remediation.py` : propose uniquement un vidage de cache autorisé.
 
 ## Sécurité
 

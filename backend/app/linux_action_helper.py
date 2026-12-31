@@ -417,6 +417,41 @@ def terminate_ssh_session(session_id, username, source_ip):
     return "Session SSH terminée."
 
 
+def flush_dns_cache():
+    policy = os.environ.get("NODEX_DNS_CACHE_REMEDIATION", "").strip().lower()
+    if not policy:
+        try:
+            policy = open(
+                "/etc/nodex/dns_cache_remediation",
+                encoding="utf-8",
+            ).read().strip().lower()
+        except OSError:
+            policy = ""
+    if policy not in (
+        "1",
+        "true",
+        "yes",
+    ):
+        raise HelperError("Vidage DNS désactivé par la politique.")
+    candidates = (
+        "/usr/bin/resolvectl",
+        "/usr/sbin/resolvectl",
+        "/usr/bin/systemd-resolve",
+    )
+    for executable in candidates:
+        if not os.path.isfile(executable):
+            continue
+        arguments = (
+            [executable, "flush-caches"]
+            if executable.endswith("resolvectl")
+            else [executable, "--flush-caches"]
+        )
+        result = _run(arguments, timeout=20)
+        if result.returncode == 0:
+            return "Cache DNS vidé."
+    raise HelperError("Aucun résolveur local disponible ou vidage refusé.")
+
+
 def reconfigure_interface(interface):
     if not isinstance(interface, str) or not _INTERFACE.fullmatch(interface):
         raise HelperError("Interface invalide.")
@@ -524,6 +559,7 @@ def _parser():
     reconfigure.add_argument("--interface", required=True)
     renew_dhcp = subparsers.add_parser("renew-dhcp")
     renew_dhcp.add_argument("--interface", required=True)
+    subparsers.add_parser("flush-dns-cache")
     return parser
 
 
@@ -561,6 +597,8 @@ def _dispatch(arguments):
         return reconfigure_interface(arguments.interface)
     if arguments.action == "renew-dhcp":
         return renew_dhcp_interface(arguments.interface)
+    if arguments.action == "flush-dns-cache":
+        return flush_dns_cache()
     raise HelperError("Action non autorisée.")
 
 

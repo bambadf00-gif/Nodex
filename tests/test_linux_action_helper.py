@@ -222,3 +222,33 @@ def test_dhcp_renew_runs_fixed_command(monkeypatch):
     assert calls == [
         (["/usr/bin/nmcli", "device", "reapply", "eth1"], 30),
     ]
+
+
+def test_dns_cache_flush_requires_policy(monkeypatch):
+    monkeypatch.delenv("NODEX_DNS_CACHE_REMEDIATION", raising=False)
+
+    with pytest.raises(helper.HelperError, match="désactivé"):
+        helper.flush_dns_cache()
+
+
+def test_dns_cache_flush_runs_fixed_resolvectl(monkeypatch):
+    monkeypatch.setenv("NODEX_DNS_CACHE_REMEDIATION", "true")
+    monkeypatch.setattr(
+        helper.os.path,
+        "isfile",
+        lambda path: path == "/usr/bin/resolvectl",
+    )
+    calls = []
+    monkeypatch.setattr(
+        helper,
+        "_run",
+        lambda argv, timeout=15: calls.append((argv, timeout))
+        or SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+
+    result = helper.flush_dns_cache()
+
+    assert result == "Cache DNS vidé."
+    assert calls == [
+        (["/usr/bin/resolvectl", "flush-caches"], 20),
+    ]

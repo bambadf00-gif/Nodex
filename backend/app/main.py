@@ -23,6 +23,9 @@ from nodex_engine.network import (
     NetworkIncidentManager,
     collect_dhcp,
     correlate_dhcp,
+    dns_cache_remediation_allowed,
+    DNSMonitor,
+    flush_dns_cache,
     renewal_allowed,
     run_network_diagnostics,
 )
@@ -110,6 +113,8 @@ app.state.network_incident_manager = NetworkIncidentManager(
 )
 app.state.network_last_check = 0.0
 app.state.network_last_diagnostics = None
+app.state.dns_monitor = DNSMonitor(history_limit=100)
+app.state.dns_last_measurement = None
 
 
 def _start_telegram_worker():
@@ -277,6 +282,21 @@ _CHAT_TOOLS = [
             "description": (
                 "Lire le dernier diagnostic DHCP en lecture seule: bail, "
                 "serveur, adresse, passerelle, DNS et conflits suspects."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_dns_diagnostics",
+            "description": (
+                "Lire le dernier diagnostic DNS en lecture seule: serveurs, "
+                "résolutions, délais, erreurs et latence."
             ),
             "parameters": {
                 "type": "object",
@@ -713,6 +733,38 @@ def _maybe_network_monitor(report):
 
     diagnostics = run_network_diagnostics(network)
     app.state.network_last_diagnostics = diagnostics
+    dns_interface = _api_network_interface() or None
+    dns_measurement = app.state.dns_monitor.run(interface=dns_interface)
+    app.state.dns_last_measurement = dns_measurement
+    dns_diagnosis = dns_measurement["diagnosis"]
+    if dns_diagnosis["priority"] != "P4" or (
+        "panne" in dns_diagnosis["cause"].casefold()
+        or "serveur" in dns_diagnosis["cause"].casefold()
+        or "dns" in dns_diagnosis["cause"].casefold()
+        and "fonctionnel" not in dns_diagnosis["cause"].casefold()
+    ):
+        dns_interface_data = {
+            "name": dns_interface or "dns",
+            "ipv4": [],
+            "mac_address": None,
+            "gateway": None,
+        }
+        diagnostics["diagnoses"].append(
+            {
+                "incident_id": "dns-connectivity",
+                "interface": dns_interface_data,
+                "gateway": {},
+                "internet": [],
+                "dns": dns_diagnosis,
+                "priority": dns_diagnosis["priority"],
+                "cause": dns_diagnosis["cause"],
+                "confidence": dns_diagnosis["confidence"],
+                "solution": dns_diagnosis["solution"],
+                "timestamp": dns_measurement["timestamp"],
+                "kind": "dns",
+                "dns": dns_measurement,
+            }
+        )
     update = app.state.network_incident_manager.update(diagnostics)
     return {
         "diagnostics": diagnostics,
@@ -791,6 +843,29 @@ def _attach_action_proposals(alerts):
     with app.state.action_lock:
         for alert in alerts:
             action_type = alert.get("action_type")
+            context = alert.get("agent_context") or {}
+            if (
+                alert.get("kind") == "dns"
+                or (
+                    isinstance(context, dict)
+                    and context.get("kind") == "dns"
+                )
+            ):
+                if dns_cache_remediation_allowed():
+                    pending = app.state.pending_actions.get(alert["id"])
+                    if pending is None:
+                        pending = {
+                            "proposal_id": secrets.token_urlsafe(24),
+                            "action_type": "dns_flush_cache",
+                            "parameters": {},
+                            "date": datetime.now(timezone.utc).isoformat(),
+                        }
+                        app.state.pending_actions[alert["id"]] = pending
+                    alert["action"] = {
+                        "proposal_id": pending["proposal_id"],
+                        "command": "Vidage du cache DNS via resolvectl",
+                    }
+                continue
             if (
                 alert.get("kind") == "dhcp"
                 or (
@@ -1091,6 +1166,8 @@ def _execute_fixed_action(action_type, parameters=None):
         return _execute_network_reconfigure(parameters)
     if action_type == "dhcp_renew":
         return _execute_dhcp_renew(parameters)
+    if action_type == "dns_flush_cache":
+        return _execute_dns_flush(parameters)
     if action_type in (
         "ssh_terminate_session",
         "ssh_block_ip",
@@ -1113,6 +1190,21 @@ def _execute_fixed_action(action_type, parameters=None):
     if result.returncode == 0:
         return "success", "Diagnostic exécuté; sortie masquée."
     return "failed", "Diagnostic en échec; sortie masquée."
+
+
+def _execute_dns_flush(parameters=None):
+    if not dns_cache_remediation_allowed():
+        return "failed", "Vidage DNS désactivé par la politique."
+    status, result = _run_linux_helper(["flush-dns-cache"], timeout=30)
+    if status != "success":
+        return "failed", result
+    time.sleep(2)
+    interface = _api_network_interface() or None
+    measurement = app.state.dns_monitor.run(interface=interface)
+    diagnosis = measurement["diagnosis"]
+    if diagnosis["priority"] in ("P4",):
+        return "success", "Résolu : DNS fonctionnel après vidage du cache."
+    return "failed", "Non résolu : anomalie DNS toujours présente après vidage."
 
 
 def _execute_dhcp_renew(parameters):
@@ -1443,6 +1535,7 @@ def _chat_context(alert_id, status=None):
             if _is_monitored_service(service)
         ][:50],
         "alerts": safe_alerts,
+        "dns_history": app.state.dns_monitor.history[-100:],
     }
 
 
@@ -2120,6 +2213,26 @@ def _execute_chat_tool(name, arguments, context):
         return {
             "timestamp": diagnostics.get("timestamp"),
             "dhcp": dhcp_diagnoses,
+        }
+    if name == "get_dns_diagnostics":
+        measurement = context.get("dns_history")
+        if not isinstance(measurement, list) or not measurement:
+            measurement = []
+        latest = measurement[-1] if measurement else None
+        if not isinstance(latest, dict):
+            return {"dns": None}
+        diagnosis = latest.get("diagnosis", {})
+        return {
+            "timestamp": latest.get("timestamp"),
+            "configuration": latest.get("configuration"),
+            "domain_results": latest.get("domain_results", [])[:10],
+            "server_results": latest.get("server_results", [])[:12],
+            "performance": latest.get("performance", {}),
+            "logs": latest.get("logs", {}),
+            "priority": diagnosis.get("priority"),
+            "cause": diagnosis.get("cause"),
+            "confidence": diagnosis.get("confidence"),
+            "solution": diagnosis.get("solution"),
         }
     if name == "get_alerts":
         alerts = context.get("alerts", [])
@@ -3114,6 +3227,9 @@ def _build_server_status(include_agent_context=False):
         "network_diagnostics": app.state.network_last_diagnostics,
         "network_history": (
             app.state.network_incident_manager.history[-_ACTION_HISTORY_LIMIT:]
+        ),
+        "dns_history": (
+            app.state.dns_monitor.history[-_ACTION_HISTORY_LIMIT:]
         ),
     }
 
