@@ -53,6 +53,7 @@ from backend.app.services.server_status_service import ServerStatusService
 from backend.app.services.action_executor_service import ActionExecutorService
 from backend.app.services.action_proposal_service import ActionProposalService
 from backend.app.services.settings_service import SettingsService
+from backend.app.services.settings_api_service import SettingsApiService
 from backend.app.services.telegram_service import (
     TelegramService,
     TelegramUnavailable,
@@ -1404,24 +1405,25 @@ def delete_chat_history():
     return {"deleted": True}
 
 
+def _settings_api_service():
+    return SettingsApiService(
+        app_state=app.state,
+        providers=_LLM_PROVIDERS,
+        configured_provider=_configured_llm_provider,
+        configured_value=_configured_value,
+        provider_from_base_url=_provider_from_base_url,
+        persist=_persist_runtime_settings,
+        safe_runtime_settings=_safe_runtime_settings,
+        start_telegram_worker=_start_telegram_worker,
+    )
+
+
 def get_telegram_config():
-    settings = _safe_runtime_settings()
-    return {
-        "bot_configured": settings["telegram_bot_token_configured"],
-        "agent_configured": settings["agent_configured"],
-        "admin_user_id": settings["telegram_admin_user_id"],
-    }
+    return _settings_api_service().telegram_config()
 
 
 def save_telegram_config(request: TelegramAdminConfig):
-    _ensure_runtime_settings_loaded()
-    app.state.telegram_admin_user_id = request.admin_user_id
-    app.state.runtime_settings["telegram_admin_user_id"] = request.admin_user_id
-    _persist_runtime_settings()
-    app.state.telegram_notified_alerts = set()
-    if _configured_value("telegram_bot_token"):
-        _start_telegram_worker()
-    return get_telegram_config()
+    return _settings_api_service().save_telegram_config(request)
 
 
 def get_runtime_settings():
@@ -1429,137 +1431,4 @@ def get_runtime_settings():
 
 
 def update_runtime_settings(request: RuntimeSettingsUpdate):
-    _ensure_runtime_settings_loaded()
-    settings = app.state.runtime_settings
-    if request.llm_api_keys is not None and (
-        len(request.llm_api_keys) > 10
-        or any(len(key) > 4096 for key in request.llm_api_keys)
-    ):
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "La liste contient trop de clés ou une clé dépasse "
-                "4096 caractères."
-            ),
-        )
-    current_provider = _configured_llm_provider()
-    current_model = _configured_value("llm_model")
-    if (
-        request.llm_provider is not None
-        and request.llm_model is not None
-        and request.llm_model.strip()
-        not in _LLM_PROVIDERS[request.llm_provider]["models"]
-        and not (
-            request.llm_provider == current_provider
-            and request.llm_model.strip() == current_model
-        )
-    ):
-        raise HTTPException(
-            status_code=422,
-            detail="Le modèle sélectionné n'est pas proposé pour ce fournisseur.",
-        )
-    if request.llm_provider is not None:
-        settings["llm_provider"] = request.llm_provider
-        settings["llm_base_url"] = _LLM_PROVIDERS[
-            request.llm_provider
-        ]["base_url"]
-    elif request.llm_base_url is not None:
-        base_url = request.llm_base_url.strip()
-        try:
-            parsed = urlsplit(base_url) if base_url else None
-        except ValueError:
-            parsed = None
-        if base_url and (
-            parsed is None
-            or parsed.scheme not in ("http", "https")
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "L'URL LLM doit être HTTP(S), sans identifiants ni paramètres."
-                ),
-            )
-        settings["llm_base_url"] = base_url.rstrip("/")
-        inferred_provider = _provider_from_base_url(
-            settings["llm_base_url"]
-        )
-        if inferred_provider:
-            settings["llm_provider"] = inferred_provider
-            settings["llm_base_url"] = _LLM_PROVIDERS[
-                inferred_provider
-            ]["base_url"]
-        else:
-            settings.pop("llm_provider", None)
-    provider = _configured_llm_provider()
-    if request.llm_model is not None:
-        settings["llm_model"] = request.llm_model.strip()
-    elif (
-        request.llm_provider is not None
-        and request.llm_provider != current_provider
-    ):
-        settings["llm_model"] = _LLM_PROVIDERS[provider]["models"][0]
-
-    keys_by_provider = settings.get("llm_api_keys_by_provider")
-    if not isinstance(keys_by_provider, dict):
-        keys_by_provider = {}
-        legacy_keys = settings.get("llm_api_keys")
-        if not isinstance(legacy_keys, list):
-            legacy_key = settings.get("llm_api_key")
-            legacy_keys = [legacy_key] if isinstance(legacy_key, str) else []
-        if legacy_keys:
-            keys_by_provider[provider] = legacy_keys
-        settings["llm_api_keys_by_provider"] = keys_by_provider
-    active_indexes = settings.get("llm_active_api_key_indexes")
-    if not isinstance(active_indexes, dict):
-        active_indexes = {}
-        legacy_index = settings.get("llm_active_api_key_index", 0)
-        try:
-            active_indexes[provider] = max(0, int(legacy_index))
-        except (TypeError, ValueError):
-            active_indexes[provider] = 0
-        settings["llm_active_api_key_indexes"] = active_indexes
-
-    if request.clear_llm_api_key:
-        keys_by_provider[provider] = []
-        active_indexes[provider] = 0
-    elif request.llm_api_keys is not None:
-        api_keys = list(
-            dict.fromkeys(
-                key.strip()
-                for key in request.llm_api_keys
-                if key.strip()
-            )
-        )
-        if api_keys:
-            keys_by_provider[provider] = api_keys
-            active_indexes[provider] = 0
-    elif request.llm_api_key and request.llm_api_key.strip():
-        api_key = request.llm_api_key.strip()
-        keys_by_provider[provider] = [api_key]
-        active_indexes[provider] = 0
-
-    settings["llm_api_keys"] = keys_by_provider.get(provider, [])
-    settings["llm_api_key"] = (
-        settings["llm_api_keys"][0] if settings["llm_api_keys"] else ""
-    )
-    settings["llm_active_api_key_index"] = active_indexes.get(provider, 0)
-
-    if request.clear_telegram_bot_token:
-        settings["telegram_bot_token"] = ""
-    elif request.telegram_bot_token and request.telegram_bot_token.strip():
-        settings["telegram_bot_token"] = request.telegram_bot_token.strip()
-
-    if request.telegram_admin_user_id is not None:
-        settings["telegram_admin_user_id"] = request.telegram_admin_user_id
-        app.state.telegram_admin_user_id = request.telegram_admin_user_id
-        app.state.telegram_notified_alerts = set()
-    _persist_runtime_settings()
-    if _configured_value("telegram_bot_token"):
-        _start_telegram_worker()
-
-    return _safe_runtime_settings()
+    return _settings_api_service().update(request)
