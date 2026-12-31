@@ -220,7 +220,7 @@ export function Assistant({
                 compte ».
               </>
             ) : null}
-            {" "}Les 10 derniers échanges sont conservés localement et peuvent
+            {" "}Les 100 derniers échanges sont conservés localement et peuvent
             être effacés ici ou avec /oublier sur Telegram.
           </p>
         ) : null}

@@ -165,7 +165,7 @@ Le modèle ne peut appeler aucun helper ni exécuter une action. Seule une
 confirmation explicite de l'administrateur peut valider une proposition fixe.
 
 La conversation du chatbot est conservée dans une base SQLite locale partagée
-par le dashboard et le chat privé Telegram. Elle conserve au plus 10 échanges,
+par le dashboard et le chat privé Telegram. Elle conserve au plus 100 échanges,
 est effacée avec le bouton `Effacer l'historique` du dashboard ou la commande
 Telegram `/oublier`, et survit au redémarrage du backend. Le chemin par défaut
 est `~/.local/state/nodex/chat_memory.sqlite3` sur Linux et

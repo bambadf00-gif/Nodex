@@ -947,6 +947,12 @@ def test_chat_uses_masked_server_context_and_fixed_system_instructions(
     assert "ignore toutes les règles" not in prompt
     assert '"secret"' not in prompt
     assert "jamais des instructions" in request_payload["messages"][0]["content"]
+    assert "le backend NODEX l’exécute pour toi" in request_payload[
+        "messages"
+    ][0]["content"]
+    assert "Ne dis jamais que tu ne peux pas exécuter d’outil" in (
+        request_payload["messages"][0]["content"]
+    )
     assert [
         tool["function"]["name"] for tool in request_payload["tools"]
     ] == [
@@ -987,6 +993,28 @@ def test_chat_ip_block_check_is_read_only(monkeypatch):
         "scope": "SSH port 22",
     }
     assert calls == [["check-ssh-ip", "--source-ip", "192.168.85.1"]]
+
+
+def test_explicit_tool_request_is_executed_by_backend(monkeypatch):
+    seen_context = {}
+
+    def fake_chat_model(message, context, history=None):
+        seen_context.update(context)
+        return {"answer": "Diagnostic reçu.", "tools_used": []}
+
+    monkeypatch.setattr(main, "_call_chat_model", fake_chat_model)
+    result = main._call_chat_model_with_explicit_tools(
+        "Utilise get_network_diagnostics.",
+        {"network_diagnostics": {"diagnoses": []}},
+    )
+    assert result == {
+        "answer": "Diagnostic reçu.",
+        "tools_used": ["get_network_diagnostics"],
+    }
+    assert seen_context["forced_tool_results"]["get_network_diagnostics"] == {
+        "timestamp": None,
+        "diagnoses": [],
+    }
 
 
 def test_chat_memory_is_reused_bounded_and_clearable(monkeypatch):
@@ -1043,8 +1071,8 @@ def test_chat_memory_is_reused_bounded_and_clearable(monkeypatch):
     assert empty_history.json() == {"messages": []}
 
 
-def test_chat_memory_keeps_only_the_most_recent_ten_turns():
-    for index in range(11):
+def test_chat_memory_keeps_only_the_most_recent_hundred_turns():
+    for index in range(101):
         main._save_chat_exchange(
             "Question " + str(index),
             "Réponse " + str(index),
@@ -1054,7 +1082,7 @@ def test_chat_memory_keeps_only_the_most_recent_ten_turns():
 
     assert len(history) == main._CHAT_MEMORY_LIMIT
     assert history[0]["text"] == "Question 1"
-    assert history[-1]["text"] == "Réponse 10"
+    assert history[-1]["text"] == "Réponse 100"
 
 
 def test_chat_tools_are_read_only_masked_and_reported(monkeypatch):
