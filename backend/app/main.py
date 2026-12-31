@@ -48,6 +48,7 @@ from backend.app.services.chat_memory_repository import ChatMemoryRepository
 from backend.app.services.settings_repository import SettingsRepository
 from backend.app.services.action_service import ActionService
 from backend.app.services.chat_tools_service import ChatToolsService
+from backend.app.services.settings_service import SettingsService
 from backend.app.services.telegram_service import (
     TelegramService,
     TelegramUnavailable,
@@ -276,6 +277,12 @@ _LLM_PROVIDERS = {
         ),
     },
 }
+settings_service = SettingsService(
+    app_state=app.state,
+    repository=settings_repository,
+    providers=_LLM_PROVIDERS,
+    env_names=_SETTING_ENV_NAMES,
+)
 _CHAT_TOOLS = [
     {
         "type": "function",
@@ -500,64 +507,19 @@ _EXPLICIT_CHAT_TOOLS = frozenset(
 
 
 def _configured_value(name):
-    _ensure_runtime_settings_loaded()
-    runtime_settings = app.state.runtime_settings
-    if name == "llm_base_url" and "llm_provider" in runtime_settings:
-        provider = runtime_settings["llm_provider"]
-        if provider in _LLM_PROVIDERS:
-            return _LLM_PROVIDERS[provider]["base_url"]
-    if name == "llm_api_key" and "llm_api_keys" in runtime_settings:
-        keys = runtime_settings["llm_api_keys"]
-        return keys[0] if keys else ""
-    if name in runtime_settings:
-        return runtime_settings[name]
-    return os.environ.get(_SETTING_ENV_NAMES[name], "")
+    return settings_service.configured_value(name)
 
 
 def _configured_llm_provider():
-    _ensure_runtime_settings_loaded()
-    runtime_settings = app.state.runtime_settings
-    provider = runtime_settings.get("llm_provider")
-    if provider in _LLM_PROVIDERS:
-        return provider
-
-    base_url = runtime_settings.get("llm_base_url") or os.environ.get(
-        "LLM_BASE_URL",
-        "",
-    )
-    return _provider_from_base_url(base_url) or "gemini"
+    return settings_service.configured_llm_provider()
 
 
 def _provider_from_base_url(base_url):
-    try:
-        hostname = (urlsplit(base_url).hostname or "").lower()
-    except ValueError:
-        hostname = ""
-    if hostname == "api.groq.com":
-        return "groq"
-    if hostname == "generativelanguage.googleapis.com":
-        return "gemini"
-    return None
+    return settings_service.provider_from_base_url(base_url)
 
 
 def _configured_llm_api_keys():
-    _ensure_runtime_settings_loaded()
-    runtime_settings = app.state.runtime_settings
-    provider = _configured_llm_provider()
-    keys_by_provider = runtime_settings.get("llm_api_keys_by_provider")
-    if isinstance(keys_by_provider, dict) and provider in keys_by_provider:
-        keys = keys_by_provider[provider]
-    elif "llm_api_keys" in runtime_settings:
-        keys = runtime_settings["llm_api_keys"]
-    elif "llm_api_key" in runtime_settings:
-        keys = [runtime_settings["llm_api_key"]]
-    else:
-        keys = [os.environ.get("LLM_API_KEY", "")]
-    return [
-        key.strip()
-        for key in keys
-        if isinstance(key, str) and key.strip()
-    ]
+    return settings_service.configured_llm_api_keys()
 
 
 def _agent_is_configured():
@@ -1634,151 +1596,23 @@ _LEGACY_PERSISTED_SETTING_NAMES = (
 
 
 def _load_persisted_runtime_settings():
-    with closing(_runtime_settings_connection()) as connection:
-        rows = connection.execute(
-            "SELECT name, value FROM runtime_settings"
-        ).fetchall()
-    stored = {row["name"]: row["value"] for row in rows}
-    settings = {
-        name: stored[name]
-        for name in _PERSISTED_SETTING_NAMES
-        if name in stored and name not in (
-            "llm_api_keys_by_provider",
-            "llm_active_api_key_indexes",
-        )
-    }
-
-    provider = settings.get("llm_provider")
-    if provider not in _LLM_PROVIDERS:
-        provider = _provider_from_base_url(
-            settings.get("llm_base_url", "")
-        )
-    if provider:
-        settings["llm_provider"] = provider
-        settings["llm_base_url"] = _LLM_PROVIDERS[provider]["base_url"]
-
-    keys_by_provider = {}
-    if "llm_api_keys_by_provider" in stored:
-        keys_by_provider = json.loads(stored["llm_api_keys_by_provider"])
-        if not isinstance(keys_by_provider, dict) or any(
-            name not in _LLM_PROVIDERS
-            or not isinstance(keys, list)
-            or not all(isinstance(key, str) for key in keys)
-            for name, keys in keys_by_provider.items()
-        ):
-            raise ValueError("Les clés LLM persistées sont invalides.")
-    elif "llm_api_keys" in stored:
-        legacy_keys = json.loads(stored["llm_api_keys"])
-        if not isinstance(legacy_keys, list) or not all(
-            isinstance(key, str) for key in legacy_keys
-        ):
-            raise ValueError("La liste persistée des clés LLM est invalide.")
-        keys_by_provider[provider or "gemini"] = legacy_keys
-    if keys_by_provider:
-        settings["llm_api_keys_by_provider"] = keys_by_provider
-        active_indexes = {}
-        if "llm_active_api_key_indexes" in stored:
-            active_indexes = json.loads(
-                stored["llm_active_api_key_indexes"]
-            )
-            if not isinstance(active_indexes, dict) or any(
-                name not in _LLM_PROVIDERS
-                or not isinstance(index, int)
-                or index < 0
-                for name, index in active_indexes.items()
-            ):
-                raise ValueError("Les index de clés LLM persistés sont invalides.")
-        elif "llm_active_api_key_index" in stored:
-            active_index = int(stored["llm_active_api_key_index"])
-            if active_index < 0:
-                raise ValueError("L'index de clé LLM persisté est invalide.")
-            active_indexes[provider or "gemini"] = active_index
-        settings["llm_active_api_key_indexes"] = active_indexes
-        selected_keys = keys_by_provider.get(provider or "gemini", [])
-        settings["llm_api_keys"] = selected_keys
-        settings["llm_api_key"] = selected_keys[0] if selected_keys else ""
-        settings["llm_active_api_key_index"] = active_indexes.get(
-            provider or "gemini",
-            0,
-        )
-    return settings
+    return settings_service.load_persisted()
 
 
 def _ensure_runtime_settings_loaded():
-    with app.state.runtime_settings_lock:
-        if app.state.runtime_settings_loaded:
-            return
-        persisted = _load_persisted_runtime_settings()
-        for name, value in persisted.items():
-            app.state.runtime_settings.setdefault(name, value)
-        app.state.runtime_settings_loaded = True
+    settings_service.ensure_loaded()
 
 
 def _persist_runtime_settings():
-    settings = app.state.runtime_settings
-    with closing(_runtime_settings_connection()) as connection:
-        with connection:
-            for name in _PERSISTED_SETTING_NAMES:
-                if name not in settings:
-                    continue
-                value = settings[name]
-                if name in (
-                    "llm_api_keys_by_provider",
-                    "llm_active_api_key_indexes",
-                ):
-                    value = json.dumps(value, ensure_ascii=False)
-                else:
-                    value = str(value)
-                connection.execute(
-                    """
-                    INSERT INTO runtime_settings (name, value)
-                    VALUES (?, ?)
-                    ON CONFLICT(name) DO UPDATE SET value = excluded.value
-                    """,
-                    (name, value),
-                )
-            connection.execute(
-                """
-                DELETE FROM runtime_settings
-                WHERE name IN (?, ?)
-                """,
-                _LEGACY_PERSISTED_SETTING_NAMES,
-            )
+    settings_service.persist()
 
 
 def _set_active_llm_api_key(index):
-    provider = _configured_llm_provider()
-    with app.state.runtime_settings_lock:
-        settings = app.state.runtime_settings
-        keys_by_provider = settings.get("llm_api_keys_by_provider")
-        if not isinstance(keys_by_provider, dict):
-            keys_by_provider = {}
-            settings["llm_api_keys_by_provider"] = keys_by_provider
-        if provider not in keys_by_provider and "llm_api_keys" in settings:
-            keys_by_provider[provider] = settings["llm_api_keys"]
-        active_indexes = settings.get("llm_active_api_key_indexes")
-        if not isinstance(active_indexes, dict):
-            active_indexes = {}
-            settings["llm_active_api_key_indexes"] = active_indexes
-        active_indexes[provider] = index
-        settings["llm_active_api_key_index"] = index
-        _persist_runtime_settings()
+    settings_service.set_active_llm_api_key(index)
 
 
 def _active_llm_api_key_index(key_count):
-    settings = app.state.runtime_settings
-    provider = _configured_llm_provider()
-    active_indexes = settings.get("llm_active_api_key_indexes")
-    index = (
-        active_indexes.get(provider, 0)
-        if isinstance(active_indexes, dict)
-        else settings.get("llm_active_api_key_index", 0)
-    )
-    try:
-        index = int(index)
-    except (TypeError, ValueError):
-        index = 0
-    return index if 0 <= index < key_count else 0
+    return settings_service.active_llm_api_key_index(key_count)
 
 
 def _chat_memory_connection():
