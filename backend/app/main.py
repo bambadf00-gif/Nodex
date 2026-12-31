@@ -486,38 +486,7 @@ def _agent_is_configured():
 
 
 def _safe_runtime_settings():
-    provider = _configured_llm_provider()
-    api_key_count = len(_configured_llm_api_keys())
-    keys_by_provider = app.state.runtime_settings.get(
-        "llm_api_keys_by_provider",
-        {},
-    )
-    key_counts = {
-        name: len(
-            keys_by_provider.get(name, [])
-            if isinstance(keys_by_provider, dict)
-            else []
-        )
-        for name in _LLM_PROVIDERS
-    }
-    key_counts[provider] = api_key_count
-    return {
-        "llm_base_url": _configured_value("llm_base_url"),
-        "llm_provider": provider,
-        "llm_models": {
-            name: list(config["models"])
-            for name, config in _LLM_PROVIDERS.items()
-        },
-        "llm_model": _configured_value("llm_model"),
-        "llm_api_key_configured": api_key_count > 0,
-        "llm_api_key_count": api_key_count,
-        "llm_api_key_counts": key_counts,
-        "telegram_bot_token_configured": bool(
-            _configured_value("telegram_bot_token")
-        ),
-        "telegram_admin_user_id": _configured_value("telegram_admin_user_id"),
-        "agent_configured": _agent_is_configured(),
-    }
+    return _settings_api_service().summary()
 
 
 def _system_utility_service():
@@ -1146,6 +1115,8 @@ def _settings_api_service():
         configured_provider=_configured_llm_provider,
         configured_value=_configured_value,
         provider_from_base_url=_provider_from_base_url,
+        configured_llm_api_keys=_configured_llm_api_keys,
+        agent_is_configured=_agent_is_configured,
         persist=_persist_runtime_settings,
         safe_runtime_settings=_safe_runtime_settings,
         start_telegram_worker=_start_telegram_worker,

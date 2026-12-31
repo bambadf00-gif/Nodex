@@ -14,6 +14,8 @@ class SettingsApiService:
         configured_provider,
         configured_value,
         provider_from_base_url,
+        configured_llm_api_keys,
+        agent_is_configured,
         persist,
         safe_runtime_settings,
         start_telegram_worker,
@@ -23,6 +25,8 @@ class SettingsApiService:
         self.configured_provider = configured_provider
         self.configured_value = configured_value
         self.provider_from_base_url = provider_from_base_url
+        self.configured_llm_api_keys = configured_llm_api_keys
+        self.agent_is_configured = agent_is_configured
         self.persist = persist
         self.safe_runtime_settings = safe_runtime_settings
         self.start_telegram_worker = start_telegram_worker
@@ -33,6 +37,42 @@ class SettingsApiService:
             "bot_configured": settings["telegram_bot_token_configured"],
             "agent_configured": settings["agent_configured"],
             "admin_user_id": settings["telegram_admin_user_id"],
+        }
+
+    def summary(self):
+        provider = self.configured_provider()
+        api_key_count = len(self.configured_llm_api_keys())
+        keys_by_provider = self.app_state.runtime_settings.get(
+            "llm_api_keys_by_provider",
+            {},
+        )
+        key_counts = {
+            name: len(
+                keys_by_provider.get(name, [])
+                if isinstance(keys_by_provider, dict)
+                else []
+            )
+            for name in self.providers
+        }
+        key_counts[provider] = api_key_count
+        return {
+            "llm_base_url": self.configured_value("llm_base_url"),
+            "llm_provider": provider,
+            "llm_models": {
+                name: list(config["models"])
+                for name, config in self.providers.items()
+            },
+            "llm_model": self.configured_value("llm_model"),
+            "llm_api_key_configured": api_key_count > 0,
+            "llm_api_key_count": api_key_count,
+            "llm_api_key_counts": key_counts,
+            "telegram_bot_token_configured": bool(
+                self.configured_value("telegram_bot_token")
+            ),
+            "telegram_admin_user_id": self.configured_value(
+                "telegram_admin_user_id"
+            ),
+            "agent_configured": self.agent_is_configured(),
         }
 
     def save_telegram_config(self, request):
