@@ -39,31 +39,31 @@ from backend.app.api.schemas import (
     TelegramAdminConfig,
 )
 
-from backend.app import linux_action_helper
-from backend.app.log_alerts import JournalUnavailable, collect_log_alerts
-from backend.app.services.agent_gateway import AgentGateway
-from backend.app.services.action_control import validate_action_request
-from backend.app.services.chat_memory_repository import ChatMemoryRepository
-from backend.app.services.settings_repository import SettingsRepository
-from backend.app.services.action_service import ActionService
-from backend.app.services.chat_tools_service import ChatToolsService
-from backend.app.services.chat_model_service import ChatModelService
-from backend.app.services.investigation_service import InvestigationService
-from backend.app.services.server_status_service import ServerStatusService
-from backend.app.services.action_executor_service import ActionExecutorService
-from backend.app.services.action_proposal_service import ActionProposalService
-from backend.app.services.settings_service import SettingsService
-from backend.app.services.settings_api_service import SettingsApiService
-from backend.app.services.chat_workflow_service import ChatWorkflowService
-from backend.app.services.worker_lifecycle_service import WorkerLifecycleService
-from backend.app.services.telegram_service import (
+from backend.app.helper import linux_action_helper
+from backend.app.alerts.log_alerts import JournalUnavailable, collect_log_alerts
+from backend.app.system.agent_gateway import AgentGateway
+from backend.app.actions.action_control import validate_action_request
+from backend.app.chat.chat_memory_repository import ChatMemoryRepository
+from backend.app.settings.settings_repository import SettingsRepository
+from backend.app.actions.action_service import ActionService
+from backend.app.chat.chat_tools_service import ChatToolsService
+from backend.app.chat.chat_model_service import ChatModelService
+from backend.app.investigation.investigation_service import InvestigationService
+from backend.app.system.server_status_service import ServerStatusService
+from backend.app.actions.action_executor_service import ActionExecutorService
+from backend.app.actions.action_proposal_service import ActionProposalService
+from backend.app.settings.settings_service import SettingsService
+from backend.app.settings.settings_api_service import SettingsApiService
+from backend.app.chat.chat_workflow_service import ChatWorkflowService
+from backend.app.system.worker_lifecycle_service import WorkerLifecycleService
+from backend.app.telegram.telegram_service import (
     TelegramService,
     TelegramUnavailable,
 )
-from backend.app.services.system_context_service import SystemContextService
-from backend.app.services.network_service import NetworkService
-from backend.app.services.system_utility_service import SystemUtilityService
-from backend.app.services.nginx_service import NginxService
+from backend.app.system.system_context_service import SystemContextService
+from backend.app.network.network_service import NetworkService
+from backend.app.system.system_utility_service import SystemUtilityService
+from backend.app.network.nginx_service import NginxService
 from nodex_engine.analysis import analyze_report
 from nodex_engine.collector.processes import collect_processes_info
 from nodex_engine.processing import collect_data_report

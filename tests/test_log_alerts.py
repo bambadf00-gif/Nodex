@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from backend.app import log_alerts
+from backend.app.alerts import log_alerts
 
 
 NOW = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)

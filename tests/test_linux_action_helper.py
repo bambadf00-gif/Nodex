@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend.app import linux_action_helper as helper
+from backend.app.helper import linux_action_helper as helper
 
 
 def test_ip_validation_rejects_non_routable_special_addresses():

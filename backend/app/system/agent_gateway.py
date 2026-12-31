@@ -1,7 +1,7 @@
 """Backend adapter for the independent NODEX agent service."""
 
 from agent.core.agent_service import AgentService
-from backend.app.log_alerts import JournalUnavailable
+from backend.app.alerts.log_alerts import JournalUnavailable
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 
 
