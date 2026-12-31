@@ -54,6 +54,7 @@ from backend.app.services.action_executor_service import ActionExecutorService
 from backend.app.services.action_proposal_service import ActionProposalService
 from backend.app.services.settings_service import SettingsService
 from backend.app.services.settings_api_service import SettingsApiService
+from backend.app.services.chat_workflow_service import ChatWorkflowService
 from backend.app.services.telegram_service import (
     TelegramService,
     TelegramUnavailable,
@@ -1313,96 +1314,32 @@ def _decide_action(proposal_id, decision, protected_admin_ip=None):
     )
 
 
-def chat(request: ChatRequest, http_request: FastAPIRequest):
-    message = request.message.strip()
-    approval_action = _CHAT_ACTION_APPROVALS.get(message.casefold())
-    if approval_action is not None:
-        if request.alert_id is None:
-            answer = (
-                "Ouvre d’abord la discussion depuis l’alerte SSH concernée, "
-                "puis renvoie la commande de confirmation."
-            )
-        else:
-            proposal_key = f"{request.alert_id}:{approval_action}"
-            with app.state.action_lock:
-                pending = app.state.pending_actions.get(proposal_key)
-                proposal_id = (
-                    pending.get("proposal_id")
-                    if pending is not None
-                    else None
-                )
-            if proposal_id is None:
-                answer = (
-                    "Aucune proposition active de ce type pour cette alerte; "
-                    "aucune action n’a été exécutée."
-                )
-            else:
-                decision = _decide_action(
-                    proposal_id,
-                    "approve",
-                    _admin_client_ip(http_request),
-                )
-                answer = decision["result"]
-        try:
-            _save_chat_exchange(message, answer)
-        except (OSError, sqlite3.Error):
-            _logger.exception("Impossible d’enregistrer la décision du chat.")
-            raise HTTPException(
-                status_code=503,
-                detail="Impossible d’enregistrer la décision du chat.",
-            ) from None
-        return {"answer": answer, "tools_used": ["approval_command"]}
+def _chat_workflow_service():
+    return ChatWorkflowService(
+        app_state=app.state,
+        approval_actions=_CHAT_ACTION_APPROVALS,
+        decide_action=_decide_action,
+        admin_client_ip=_admin_client_ip,
+        save_exchange=_save_chat_exchange,
+        get_memory=_get_chat_memory,
+        clear_memory=_clear_chat_memory,
+        agent_is_configured=_agent_is_configured,
+        chat_context=_chat_context,
+        call_chat_model=_call_chat_model_with_explicit_tools,
+        logger=_logger,
+    )
 
-    if not _agent_is_configured():
-        return {"answer": "Agent non configuré.", "tools_used": []}
-    try:
-        history = _get_chat_memory()
-        context = _chat_context(request.alert_id)
-        result = _call_chat_model_with_explicit_tools(
-            message,
-            context,
-            history=history,
-        )
-    except (OSError, sqlite3.Error):
-        _logger.exception("La mémoire de conversation est indisponible.")
-        raise HTTPException(
-            status_code=503,
-            detail="La mémoire de conversation est indisponible.",
-        ) from None
-    if result is None:
-        return {"answer": "Agent non configuré.", "tools_used": []}
-    try:
-        _save_chat_exchange(message, result["answer"])
-    except (OSError, sqlite3.Error):
-        _logger.exception("Impossible d’enregistrer la conversation.")
-        raise HTTPException(
-            status_code=503,
-            detail="Impossible d’enregistrer la conversation.",
-        ) from None
-    return result
+
+def chat(request: ChatRequest, http_request: FastAPIRequest):
+    return _chat_workflow_service().chat(request, http_request)
 
 
 def get_chat_history():
-    try:
-        return {"messages": _get_chat_memory()}
-    except (OSError, sqlite3.Error):
-        _logger.exception("La mémoire de conversation est indisponible.")
-        raise HTTPException(
-            status_code=503,
-            detail="La mémoire de conversation est indisponible.",
-        ) from None
+    return _chat_workflow_service().history()
 
 
 def delete_chat_history():
-    try:
-        _clear_chat_memory()
-    except (OSError, sqlite3.Error):
-        _logger.exception("Impossible d’effacer la mémoire de conversation.")
-        raise HTTPException(
-            status_code=503,
-            detail="Impossible d’effacer la mémoire de conversation.",
-        ) from None
-    return {"deleted": True}
+    return _chat_workflow_service().clear_history()
 
 
 def _settings_api_service():
