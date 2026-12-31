@@ -15,5 +15,5 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["src", "pages/Overview.tsx", "components/PageHeader.tsx"]
+  "include": ["src", "pages/Overview.tsx", "components/Assistant.tsx", "components/SettingsPanel.tsx"]
 }

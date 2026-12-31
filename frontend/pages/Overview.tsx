@@ -5,6 +5,13 @@ import "@fontsource/manrope/latin-700.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Assistant } from "../components/Assistant";
 import {
+  decideAction as decideActionRequest,
+  getSettings,
+  getStatus,
+  saveSettings,
+  startInvestigation as startInvestigationRequest,
+} from "../src/api";
+import {
   SettingsPanel,
   type RuntimeSettingsUpdate,
   type ServerSettings,
@@ -552,10 +559,7 @@ export function Overview() {
     setError("");
 
     try {
-      const response = await fetch("/api/v1/status", {
-        headers: { Authorization: `Bearer ${bearerToken}` },
-      });
-      const body: unknown = await response.json().catch(() => null);
+      const { response, body } = await getStatus(bearerToken);
       if (!response.ok) {
         if (version === requestVersion.current) {
           setError(
@@ -580,12 +584,8 @@ export function Overview() {
         if (telegramConfigToken.current !== bearerToken) {
           telegramConfigToken.current = bearerToken;
           try {
-            const configResponse = await fetch("/api/v1/settings", {
-              headers: { Authorization: `Bearer ${bearerToken}` },
-            });
-            const configBody: unknown = await configResponse
-              .json()
-              .catch(() => null);
+            const { response: configResponse, body: configBody } =
+              await getSettings(bearerToken);
             if (configResponse.ok && isServerSettings(configBody)) {
               setSettings(configBody);
               setSettingsError("");
@@ -645,15 +645,11 @@ export function Overview() {
     setInvestigationBusyAlertId(alert.id);
     setInvestigationError(null);
     try {
-      const response = await fetch("/api/v1/investigations", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token.trim()}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ alert_id: alert.id, date: alert.date }),
-      });
-      const body: unknown = await response.json().catch(() => null);
+      const { response, body } = await startInvestigationRequest(
+        token.trim(),
+        alert.id,
+        alert.date,
+      );
       if (!response.ok) {
         throw new Error(
           errorText(
@@ -728,15 +724,11 @@ export function Overview() {
     setActionError("");
 
     try {
-      const response = await fetch("/api/v1/actions/decide", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token.trim()}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ proposal_id: proposalId, decision }),
-      });
-      const body: unknown = await response.json().catch(() => null);
+      const { response, body } = await decideActionRequest(
+        token.trim(),
+        proposalId,
+        decision,
+      );
       if (!response.ok) {
         throw new Error(
           errorText(
@@ -823,15 +815,10 @@ export function Overview() {
     setSettingsError("");
     setSettingsMessage("");
     try {
-      const response = await fetch("/api/v1/settings", {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${bearerToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-      const body: unknown = await response.json().catch(() => null);
+      const { response, body } = await saveSettings(
+        bearerToken,
+        payload,
+      );
       if (!response.ok || !isServerSettings(body)) {
         throw new Error(
           errorText(

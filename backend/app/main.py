@@ -13,7 +13,7 @@ import secrets
 import subprocess
 from threading import Event, Lock, Thread
 import time
-from typing import AsyncIterator, Literal, Optional
+from typing import AsyncIterator
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -30,12 +30,22 @@ from nodex_engine.network import (
     renewal_allowed,
     run_network_diagnostics,
 )
-from fastapi import Depends, FastAPI, HTTPException, Request as FastAPIRequest
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import FastAPI, HTTPException, Request as FastAPIRequest
+from backend.app.api.routes import router as api_router
+from backend.app.api.schemas import (
+    ActionDecision,
+    ChatRequest,
+    InvestigationRequest,
+    RuntimeSettingsUpdate,
+    TelegramAdminConfig,
+)
 
 from backend.app import linux_action_helper
 from backend.app.log_alerts import JournalUnavailable, collect_log_alerts
+from backend.app.services.agent_gateway import AgentGateway
+from backend.app.services.action_control import validate_action_request
+from backend.app.services.history_service import HistoryService
+from backend.app.services.action_service import ActionService
 from nodex_engine.analysis import analyze_report
 from nodex_engine.collector.processes import collect_processes_info
 from nodex_engine.processing import collect_data_report
@@ -83,6 +93,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+app.include_router(api_router)
 app.state.history_lock = Lock()
 app.state.history = {"reports": [], "incidents": []}
 app.state.action_lock = Lock()
@@ -171,7 +182,6 @@ def _start_agent_analysis_queue_worker():
     thread.start()
 
 
-_bearer_scheme = HTTPBearer(auto_error=False)
 _logger = logging.getLogger(__name__)
 _REPORT_HISTORY_LIMIT = 2
 _ACTION_HISTORY_LIMIT = 100
@@ -184,6 +194,15 @@ _AGENT_ANALYSIS_WINDOW_SECONDS = 3600
 _NETWORK_CHECK_INTERVAL_SECONDS = 30
 _CHAT_MEMORY_LIMIT = 20
 _CHAT_MEMORY_MESSAGE_LENGTH = 4000
+history_service = HistoryService(
+    app_state=app.state,
+    chat_limit=_CHAT_MEMORY_LIMIT,
+    chat_message_length=_CHAT_MEMORY_MESSAGE_LENGTH,
+)
+action_service = ActionService(
+    app_state=app.state,
+    history_limit=_ACTION_HISTORY_LIMIT,
+)
 _CHAT_ACTION_APPROVALS = {
     "/confirmer-session": "ssh_terminate_session",
     "termine cette session ssh": "ssh_terminate_session",
@@ -541,78 +560,8 @@ def _safe_runtime_settings():
     }
 
 
-class ActionDecision(BaseModel):
-    """The only accepted input for a pending action decision."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    proposal_id: str = Field(min_length=20, max_length=128)
-    decision: Literal["approve", "reject"]
-
-
-class ChatRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    message: str = Field(min_length=1, max_length=4000)
-    alert_id: Optional[str] = Field(default=None, max_length=128)
-
-
-class InvestigationRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    alert_id: str = Field(min_length=1, max_length=128)
-    date: str = Field(min_length=1, max_length=64)
-
-
-class TelegramAdminConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    admin_user_id: str = Field(pattern=r"^[1-9][0-9]{0,19}$")
-
-
-class RuntimeSettingsUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    llm_provider: Optional[Literal["gemini", "groq"]] = None
-    llm_base_url: Optional[str] = Field(default=None, max_length=2048)
-    llm_model: Optional[str] = Field(default=None, max_length=200)
-    llm_api_key: Optional[str] = Field(default=None, max_length=4096)
-    llm_api_keys: Optional[list[str]] = None
-    clear_llm_api_key: bool = False
-    telegram_bot_token: Optional[str] = Field(default=None, max_length=4096)
-    clear_telegram_bot_token: bool = False
-    telegram_admin_user_id: Optional[str] = Field(
-        default=None,
-        pattern=r"^([1-9][0-9]{0,19})?$",
-    )
-
-
 class TelegramUnavailable(RuntimeError):
     """Raised when the Telegram Bot API cannot be reached."""
-
-
-def _require_api_token(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(
-        _bearer_scheme
-    ),
-):
-    """Vérifie le jeton API fourni par l'administrateur."""
-    expected_token = os.environ.get("NODEX_API_TOKEN")
-    if not expected_token:
-        raise HTTPException(
-            status_code=503,
-            detail="L'authentification de l'API n'est pas configurée.",
-        )
-
-    provided_token = (
-        credentials.credentials if credentials is not None else ""
-    )
-    if not secrets.compare_digest(provided_token, expected_token):
-        raise HTTPException(
-            status_code=401,
-            detail="Jeton absent ou invalide.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
 
 
 def _monitored_services():
@@ -1193,6 +1142,12 @@ def _ssh_action_proposal_expired(pending):
 
 
 def _execute_fixed_action(action_type, parameters=None):
+    try:
+        validated = validate_action_request(action_type, parameters)
+    except ValueError as error:
+        return "failed", f"{error}; aucune action exécutée."
+    action_type = validated["action_type"]
+    parameters = validated["parameters"]
     if action_type == "nginx_restart":
         return _execute_nginx_restart()
     if action_type == "network_reconfigure":
@@ -1611,59 +1566,15 @@ def _safe_tool_alert(alert):
 
 
 def _chat_memory_path():
-    configured_path = os.environ.get("NODEX_CHAT_MEMORY_DB")
-    if configured_path:
-        return configured_path
-    if os.name == "nt":
-        state_directory = os.environ.get(
-            "LOCALAPPDATA",
-            os.path.expanduser("~"),
-        )
-    else:
-        state_directory = os.environ.get(
-            "XDG_STATE_HOME",
-            os.path.join(os.path.expanduser("~"), ".local", "state"),
-        )
-    return os.path.join(state_directory, "nodex", "chat_memory.sqlite3")
+    return history_service.chat_memory_path()
 
 
 def _runtime_settings_path():
-    configured_path = os.environ.get("NODEX_SETTINGS_DB")
-    if configured_path:
-        return configured_path
-    if os.name == "nt":
-        state_directory = os.environ.get(
-            "LOCALAPPDATA",
-            os.path.expanduser("~"),
-        )
-    else:
-        state_directory = os.environ.get(
-            "XDG_STATE_HOME",
-            os.path.join(os.path.expanduser("~"), ".local", "state"),
-        )
-    return os.path.join(state_directory, "nodex", "settings.sqlite3")
+    return history_service.runtime_settings_path()
 
 
 def _runtime_settings_connection():
-    path = _runtime_settings_path()
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    connection = sqlite3.connect(path, timeout=5)
-    connection.row_factory = sqlite3.Row
-    if os.name != "nt":
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            connection.close()
-            raise
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS runtime_settings (
-            name TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        )
-        """
-    )
-    return connection
+    return history_service.runtime_settings_connection()
 
 
 _PERSISTED_SETTING_NAMES = (
@@ -1830,73 +1741,19 @@ def _active_llm_api_key_index(key_count):
 
 
 def _chat_memory_connection():
-    path = _chat_memory_path()
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    connection = sqlite3.connect(path, timeout=5)
-    connection.row_factory = sqlite3.Row
-    if os.name != "nt":
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            connection.close()
-            raise
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS chat_memory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-            content TEXT NOT NULL
-        )
-        """
-    )
-    return connection
+    return history_service.chat_memory_connection()
 
 
 def _get_chat_memory():
-    with app.state.chat_memory_lock:
-        with closing(_chat_memory_connection()) as connection:
-            with connection:
-                rows = connection.execute(
-                    "SELECT id, role, content FROM chat_memory ORDER BY id"
-                ).fetchall()
-    return [
-        {"id": row["id"], "role": row["role"], "text": row["content"]}
-        for row in rows
-    ]
+    return history_service.get_chat_memory()
 
 
 def _save_chat_exchange(user_message, assistant_message):
-    with app.state.chat_memory_lock:
-        with closing(_chat_memory_connection()) as connection:
-            with connection:
-                connection.executemany(
-                    "INSERT INTO chat_memory (role, content) VALUES (?, ?)",
-                    [
-                        ("user", user_message[:_CHAT_MEMORY_MESSAGE_LENGTH]),
-                        (
-                            "assistant",
-                            assistant_message[:_CHAT_MEMORY_MESSAGE_LENGTH],
-                        ),
-                    ],
-                )
-                connection.execute(
-                    """
-                    DELETE FROM chat_memory
-                    WHERE id NOT IN (
-                        SELECT id FROM chat_memory
-                        ORDER BY id DESC
-                        LIMIT ?
-                    )
-                    """,
-                    (_CHAT_MEMORY_LIMIT,),
-                )
+    history_service.save_chat_exchange(user_message, assistant_message)
 
 
 def _clear_chat_memory():
-    with app.state.chat_memory_lock:
-        with closing(_chat_memory_connection()) as connection:
-            with connection:
-                connection.execute("DELETE FROM chat_memory")
+    history_service.clear_chat_memory()
 
 
 _INVESTIGATION_IP_PATTERN = re.compile(
@@ -3160,19 +3017,11 @@ def _attach_agent_analyses(alerts):
                 alert["agent_analysis"] = dict(agent_analysis)
 
 
-@app.get(
-    "/api/v1/status",
-    dependencies=[Depends(_require_api_token)],
-)
 def get_server_status():
     """Expose the server status without private SSH identifiers."""
     return _build_server_status()
 
 
-@app.post(
-    "/api/v1/investigations",
-    dependencies=[Depends(_require_api_token)],
-)
 def start_investigation(request: InvestigationRequest):
     status = get_server_status()
     alert = next(
@@ -3203,13 +3052,71 @@ def start_investigation(request: InvestigationRequest):
 def _build_server_status(include_agent_context=False):
     """Retourne une collecte réelle et l'analyse déterministe des incidents."""
     with app.state.history_lock:
-        report = collect_data_report()
         history = app.state.history
-        analysis = analyze_report(
-            report,
-            history=history,
-            monitored_services=_monitored_services(),
-        )
+        try:
+            gateway = AgentGateway(
+                report_collector=collect_data_report,
+                incident_analyzer=analyze_report,
+                log_alert_collector=collect_log_alerts,
+                timeout_seconds=20,
+            )
+            agent_result = gateway.collect_status(
+                history=history,
+                monitored_services=_monitored_services(),
+            )
+            report = agent_result["report"]
+            analysis = agent_result["analysis"]
+            log_alerts = agent_result["alerts"]
+            log_alerts_error = agent_result["alerts_error"]
+        except (TimeoutError, RuntimeError, ValueError, OSError):
+            previous_report = (
+                history["reports"][-1]
+                if history.get("reports")
+                else None
+            )
+            if previous_report is not None:
+                report = previous_report
+            else:
+                timestamp = datetime.now(timezone.utc).isoformat()
+                report = {
+                    "timestamp": timestamp,
+                    "system": {},
+                    "metrics": {},
+                    "software_inventory": None,
+                    "events": [],
+                    "changes": [],
+                    "errors": [
+                        {
+                            "section": "agent",
+                            "message": "Communication avec l’agent indisponible.",
+                        }
+                    ],
+                    "sources": {
+                        "system_collector": {"status": "unavailable"},
+                        "software_inventory": {"status": "unavailable"},
+                    },
+                    "summary": {
+                        "total_events": 0,
+                        "total_software": None,
+                        "total_changes": 0,
+                        "collection_complete": False,
+                        "processing_complete": False,
+                    },
+                }
+            analysis = {
+                "timestamp": report["timestamp"],
+                "incidents": [],
+                "missing_monitored_services": [],
+                "summary": {
+                    "total_incidents": 0,
+                    "active_incidents": 0,
+                    "resolved_incidents": 0,
+                    "missing_monitored_services": 0,
+                    "duplicate_report": False,
+                },
+            }
+            log_alerts = []
+            log_alerts_error = "Communication avec l'agent indisponible."
 
         app.state.history = {
             "reports": (history["reports"] + [report])[
@@ -3217,16 +3124,6 @@ def _build_server_status(include_agent_context=False):
             ],
             "incidents": analysis["incidents"],
         }
-
-    try:
-        log_alerts = collect_log_alerts()
-        log_alerts_error = None
-    except JournalUnavailable:
-        log_alerts = []
-        log_alerts_error = (
-            "Lecture de journalctl indisponible (outil absent, "
-            "délai dépassé ou accès refusé)."
-        )
 
     proposal = _proposal_for_nginx_state(_nginx_service_state(report))
     if proposal:
@@ -3295,10 +3192,6 @@ def _build_server_status(include_agent_context=False):
     }
 
 
-@app.post(
-    "/api/v1/actions/decide",
-    dependencies=[Depends(_require_api_token)],
-)
 def decide_action(request: ActionDecision, http_request: FastAPIRequest):
     """Consume one pending proposal and run only its fixed allowlisted action."""
     return _decide_action(
@@ -3444,10 +3337,6 @@ def _decide_action(proposal_id, decision, protected_admin_ip=None):
     }
 
 
-@app.post(
-    "/api/chat",
-    dependencies=[Depends(_require_api_token)],
-)
 def chat(request: ChatRequest, http_request: FastAPIRequest):
     message = request.message.strip()
     approval_action = _CHAT_ACTION_APPROVALS.get(message.casefold())
@@ -3517,10 +3406,6 @@ def chat(request: ChatRequest, http_request: FastAPIRequest):
     return result
 
 
-@app.get(
-    "/api/chat/history",
-    dependencies=[Depends(_require_api_token)],
-)
 def get_chat_history():
     try:
         return {"messages": _get_chat_memory()}
@@ -3532,10 +3417,6 @@ def get_chat_history():
         ) from None
 
 
-@app.delete(
-    "/api/chat/history",
-    dependencies=[Depends(_require_api_token)],
-)
 def delete_chat_history():
     try:
         _clear_chat_memory()
@@ -3548,10 +3429,6 @@ def delete_chat_history():
     return {"deleted": True}
 
 
-@app.get(
-    "/api/v1/telegram/config",
-    dependencies=[Depends(_require_api_token)],
-)
 def get_telegram_config():
     settings = _safe_runtime_settings()
     return {
@@ -3561,10 +3438,6 @@ def get_telegram_config():
     }
 
 
-@app.put(
-    "/api/v1/telegram/config",
-    dependencies=[Depends(_require_api_token)],
-)
 def save_telegram_config(request: TelegramAdminConfig):
     _ensure_runtime_settings_loaded()
     app.state.telegram_admin_user_id = request.admin_user_id
@@ -3576,18 +3449,10 @@ def save_telegram_config(request: TelegramAdminConfig):
     return get_telegram_config()
 
 
-@app.get(
-    "/api/v1/settings",
-    dependencies=[Depends(_require_api_token)],
-)
 def get_runtime_settings():
     return _safe_runtime_settings()
 
 
-@app.put(
-    "/api/v1/settings",
-    dependencies=[Depends(_require_api_token)],
-)
 def update_runtime_settings(request: RuntimeSettingsUpdate):
     _ensure_runtime_settings_loaded()
     settings = app.state.runtime_settings

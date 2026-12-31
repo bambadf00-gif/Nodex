@@ -1,5 +1,24 @@
 NODEX — AI Linux Server Guardian
 
+## Architecture
+
+Le frontend React communique uniquement avec les routes FastAPI. Le backend
+FastAPI gère l'authentification, les autorisations et les propositions
+d'action. Le paquet `agent/` fournit une frontière indépendante au moteur
+NODEX. Les détails sont décrits dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+et l'audit dans [docs/AUDIT.md](docs/AUDIT.md).
+
+## Agent autonome
+
+L'agent peut démarrer indépendamment sans FastAPI ni frontend :
+
+```bash
+python -m agent.main --once
+```
+
+Le backend démarre avec `python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000`.
+Le frontend démarre depuis `frontend/` avec `npm run dev`.
+
 Présentation
 
 NODEX est une plateforme intelligente de surveillance et de sécurité des serveurs Linux.

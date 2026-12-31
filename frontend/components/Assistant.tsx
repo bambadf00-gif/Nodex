@@ -1,4 +1,9 @@
 import { useEffect, useState } from "react";
+import {
+  clearChatHistory,
+  getChatHistory,
+  sendChatMessage,
+} from "../src/api";
 
 const assistantLogo = new URL(
   "../asssets/nodex-assistant.svg",
@@ -90,11 +95,8 @@ export function Assistant({
 
     let active = true;
     setError("");
-    void fetch("/api/chat/history", {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(async (response) => {
-        const body: unknown = await response.json().catch(() => null);
+    void getChatHistory(token)
+      .then(async ({ response, body }) => {
         if (!response.ok) {
           throw new Error(responseError(response.status, body));
         }
@@ -130,15 +132,11 @@ export function Assistant({
     ]);
 
     try {
-      const response = await fetch("/api/chat", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ message, alert_id: alertId }),
-      });
-      const body: unknown = await response.json().catch(() => null);
+      const { response, body } = await sendChatMessage(
+        token,
+        message,
+        alertId,
+      );
       if (!response.ok) {
         throw new Error(responseError(response.status, body));
       }
@@ -172,11 +170,7 @@ export function Assistant({
     if (busy) return;
     setError("");
     try {
-      const response = await fetch("/api/chat/history", {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const body: unknown = await response.json().catch(() => null);
+      const { response, body } = await clearChatHistory(token);
       if (!response.ok) {
         throw new Error(responseError(response.status, body));
       }

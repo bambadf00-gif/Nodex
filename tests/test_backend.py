@@ -109,6 +109,28 @@ def reset_api_state(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "collect_log_alerts", lambda: [])
 
 
+def test_status_handles_agent_gateway_timeout(monkeypatch):
+    class GatewayTimeout:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def collect_status(self, **kwargs):
+            raise TimeoutError()
+
+    monkeypatch.setattr(main, "AgentGateway", GatewayTimeout)
+    with TestClient(main.app) as client:
+        response = client.get(
+            "/api/v1/status",
+            headers={"Authorization": "Bearer " + API_TOKEN},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["alerts_error"] == (
+        "Communication avec l'agent indisponible."
+    )
+    assert response.json()["report"]["errors"]
+
+
 def test_status_endpoint_requires_a_valid_bearer_token(monkeypatch):
     """Une requête non autorisée ne lance aucune collecte."""
     monkeypatch.setattr(
