@@ -62,6 +62,7 @@ from backend.app.services.telegram_service import (
 )
 from backend.app.services.system_context_service import SystemContextService
 from backend.app.services.network_service import NetworkService
+from backend.app.services.nginx_service import NginxService
 from nodex_engine.analysis import analyze_report
 from nodex_engine.collector.processes import collect_processes_info
 from nodex_engine.processing import collect_data_report
@@ -586,54 +587,21 @@ def _maybe_network_monitor(report):
     return _network_service().monitor(report)
 
 
-def _nginx_service_state(report):
-    """Return nginx's reported systemd state, if collection is available."""
-    metrics = report.get("metrics")
-    services = metrics.get("services") if isinstance(metrics, dict) else None
-    if not isinstance(services, dict) or services.get("available") is not True:
-        return None
+def _nginx_service():
+    return NginxService(
+        app_state=app.state,
+        restart_argv=_NGINX_RESTART_ARGV,
+        status_argv=_NGINX_STATUS_ARGV,
+        restart_command=_NGINX_RESTART_COMMAND,
+    )
 
-    items = services.get("items")
-    if not isinstance(items, list):
-        return None
-    for service in items:
-        if (
-            isinstance(service, dict)
-            and service.get("name") == "nginx.service"
-        ):
-            state = service.get("active_state")
-            return state if state in ("active", "inactive", "failed") else None
-    return None
+
+def _nginx_service_state(report):
+    return _nginx_service().service_state(report)
 
 
 def _proposal_for_nginx_state(service_state):
-    """Return or create one pending proposal for an observed nginx failure."""
-    with app.state.action_lock:
-        if service_state == "active":
-            app.state.pending_action = None
-            app.state.suppressed_nginx_state = None
-            return None
-
-        if service_state not in ("inactive", "failed"):
-            app.state.pending_action = None
-            return None
-
-        if app.state.action_in_progress:
-            return None
-        if app.state.suppressed_nginx_state == service_state:
-            return None
-
-        pending = app.state.pending_action
-        if pending and pending["service_state"] == service_state:
-            return dict(pending)
-
-        pending = {
-            "proposal_id": secrets.token_urlsafe(24),
-            "service_state": service_state,
-            "date": datetime.now(timezone.utc).isoformat(),
-        }
-        app.state.pending_action = pending
-        return dict(pending)
+    return _nginx_service().proposal_for_state(service_state)
 
 
 def _action_proposal_service():
@@ -1111,42 +1079,7 @@ def _agent_analysis_queue_worker(stop_event):
 
 
 def _execute_nginx_restart():
-    """Run the fixed restart command and verify nginx without a shell."""
-    restart_returncode = None
-    try:
-        restart = subprocess.run(
-            _NGINX_RESTART_ARGV,
-            capture_output=True,
-            check=False,
-            shell=False,
-            text=True,
-            timeout=30,
-        )
-        restart_returncode = restart.returncode
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    nginx_active = False
-    try:
-        status = subprocess.run(
-            _NGINX_STATUS_ARGV,
-            capture_output=True,
-            check=False,
-            shell=False,
-            text=True,
-            timeout=10,
-        )
-        nginx_active = (
-            status.returncode == 0 and status.stdout.strip() == "active"
-        )
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    if restart_returncode == 0 and nginx_active:
-        return "success", "nginx est actif après le redémarrage."
-    if nginx_active:
-        return "failed", "nginx est actif, mais le redémarrage n'a pas abouti."
-    return "failed", "nginx n'est pas actif après la tentative de redémarrage."
+    return _nginx_service().execute_restart()
 
 
 def _attach_agent_analyses(alerts):
