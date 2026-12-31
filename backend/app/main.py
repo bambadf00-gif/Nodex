@@ -62,6 +62,7 @@ from backend.app.services.telegram_service import (
 )
 from backend.app.services.system_context_service import SystemContextService
 from backend.app.services.network_service import NetworkService
+from backend.app.services.system_utility_service import SystemUtilityService
 from backend.app.services.nginx_service import NginxService
 from nodex_engine.analysis import analyze_report
 from nodex_engine.collector.processes import collect_processes_info
@@ -519,52 +520,27 @@ def _safe_runtime_settings():
     }
 
 
+def _system_utility_service():
+    return SystemUtilityService(
+        network_interface_regex=_NETWORK_INTERFACE,
+        investigation_ip_pattern=_INVESTIGATION_IP_PATTERN,
+    )
+
+
 def _monitored_services():
-    """Lit la liste facultative des services surveillés depuis l'environnement."""
-    configured_services = os.environ.get("NODEX_MONITORED_SERVICES", "")
-    services = [
-        service.strip()
-        for service in configured_services.split(",")
-        if service.strip()
-    ]
-    if "nginx.service" not in services:
-        services.append("nginx.service")
-    return services
+    return _system_utility_service().monitored_services()
 
 
 def _repairable_network_interfaces():
-    """Retourne l'allowlist des interfaces que NODEX peut reconfigurer."""
-    configured = os.environ.get("NODEX_REPAIRABLE_INTERFACES", "")
-    if not configured:
-        try:
-            configured = open(
-                "/etc/nodex/repairable_interfaces",
-                encoding="utf-8",
-            ).read()
-        except OSError:
-            configured = ""
-    api_interface = _api_network_interface()
-    return [
-        name
-        for name in (item.strip() for item in configured.split(","))
-        if name
-        and _NETWORK_INTERFACE.fullmatch(name)
-        and name != api_interface
-        and name != "lo"
-    ]
+    return _system_utility_service().repairable_network_interfaces()
 
 
 def _api_network_interface():
-    configured = os.environ.get("NODEX_API_INTERFACE", "").strip()
-    if configured:
-        return configured
-    try:
-        return open(
-            "/etc/nodex/api_interface",
-            encoding="utf-8",
-        ).read().strip()
-    except OSError:
-        return ""
+    return _system_utility_service().api_network_interface()
+
+
+def _is_monitored_service(service):
+    return _system_utility_service().is_monitored_service(service)
 
 
 def _network_service():
@@ -806,69 +782,11 @@ _INVESTIGATION_IP_PATTERN = re.compile(
 
 
 def _mask_investigation_text(value, limit=500):
-    text = "".join(
-        character
-        for character in str(value)
-        if character.isprintable() or character == "\t"
-    )
-
-    def mask_address(match):
-        candidate = match.group(0)
-        try:
-            ipaddress.ip_address(candidate.strip("[]"))
-        except ValueError:
-            return candidate
-        return "[IP]"
-
-    text = _INVESTIGATION_IP_PATTERN.sub(mask_address, text)
-    text = re.sub(
-        r"(?i)\b((?:user(?:name)?|account)\s*[=:]\s*)[^\s,;]+",
-        r"\1[COMPTE]",
-        text,
-    )
-    text = re.sub(
-        r"(?i)\b(user|account)\s+[A-Za-z0-9_.-]+(?=\s*(?:\(|,|$))",
-        r"\1 [COMPTE]",
-        text,
-    )
-    text = re.sub(
-        r"(?i)\b(for\s+(?:invalid user\s+)?)[A-Za-z0-9_.-]+(?=\s+from\b)",
-        r"\1[COMPTE]",
-        text,
-    )
-    text = re.sub(
-        r"(?i)\b(password|token|secret|api[_-]?key)\s*[=:]\s*\S+",
-        r"\1=[MASQUÉ]",
-        text,
-    )
-    return text[:limit]
+    return _system_utility_service().mask_investigation_text(value, limit)
 
 
 def _run_investigation_command(arguments):
-    try:
-        result = subprocess.run(
-            arguments,
-            capture_output=True,
-            check=False,
-            shell=False,
-            text=True,
-            timeout=8,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None, {"error": "Outil de diagnostic indisponible."}
-    if result.returncode != 0:
-        return None, {"error": "Outil de diagnostic indisponible."}
-    return result.stdout, None
-
-
-def _is_monitored_service(service):
-    return (
-        isinstance(service, str)
-        and len(service) <= 128
-        and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@:-]{0,127}", service)
-        is not None
-        and service in _monitored_services()
-    )
+    return _system_utility_service().run_investigation_command(arguments)
 
 
 def _get_service_status(service):
