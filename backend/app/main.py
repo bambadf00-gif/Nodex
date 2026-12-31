@@ -49,6 +49,7 @@ from backend.app.services.action_service import ActionService
 from backend.app.services.chat_tools_service import ChatToolsService
 from backend.app.services.chat_model_service import ChatModelService
 from backend.app.services.investigation_service import InvestigationService
+from backend.app.services.server_status_service import ServerStatusService
 from backend.app.services.action_executor_service import ActionExecutorService
 from backend.app.services.settings_service import SettingsService
 from backend.app.services.telegram_service import (
@@ -1921,6 +1922,24 @@ def _attach_agent_analyses(alerts):
                 alert["agent_analysis"] = dict(agent_analysis)
 
 
+def _server_status_service():
+    return ServerStatusService(
+        app_state=app.state,
+        agent_gateway_factory=AgentGateway,
+        collect_data_report=collect_data_report,
+        analyze_report=analyze_report,
+        collect_log_alerts=collect_log_alerts,
+        monitored_services=_monitored_services,
+        maybe_network_monitor=_maybe_network_monitor,
+        proposal_for_nginx_state=_proposal_for_nginx_state,
+        attach_action_proposals=_attach_action_proposals,
+        attach_agent_analyses=_attach_agent_analyses,
+        nginx_restart_command=_NGINX_RESTART_COMMAND,
+        report_history_limit=_REPORT_HISTORY_LIMIT,
+        action_history_limit=_ACTION_HISTORY_LIMIT,
+    )
+
+
 def get_server_status():
     """Expose the server status without private SSH identifiers."""
     return _build_server_status()
@@ -1954,146 +1973,7 @@ def start_investigation(request: InvestigationRequest):
 
 
 def _build_server_status(include_agent_context=False):
-    """Retourne une collecte réelle et l'analyse déterministe des incidents."""
-    with app.state.history_lock:
-        history = app.state.history
-        try:
-            gateway = AgentGateway(
-                report_collector=collect_data_report,
-                incident_analyzer=analyze_report,
-                log_alert_collector=collect_log_alerts,
-                timeout_seconds=20,
-            )
-            agent_result = gateway.collect_status(
-                history=history,
-                monitored_services=_monitored_services(),
-            )
-            report = agent_result["report"]
-            analysis = agent_result["analysis"]
-            log_alerts = agent_result["alerts"]
-            log_alerts_error = agent_result["alerts_error"]
-        except (TimeoutError, RuntimeError, ValueError, OSError):
-            previous_report = (
-                history["reports"][-1]
-                if history.get("reports")
-                else None
-            )
-            if previous_report is not None:
-                report = previous_report
-            else:
-                timestamp = datetime.now(timezone.utc).isoformat()
-                report = {
-                    "timestamp": timestamp,
-                    "system": {},
-                    "metrics": {},
-                    "software_inventory": None,
-                    "events": [],
-                    "changes": [],
-                    "errors": [
-                        {
-                            "section": "agent",
-                            "message": "Communication avec l’agent indisponible.",
-                        }
-                    ],
-                    "sources": {
-                        "system_collector": {"status": "unavailable"},
-                        "software_inventory": {"status": "unavailable"},
-                    },
-                    "summary": {
-                        "total_events": 0,
-                        "total_software": None,
-                        "total_changes": 0,
-                        "collection_complete": False,
-                        "processing_complete": False,
-                    },
-                }
-            analysis = {
-                "timestamp": report["timestamp"],
-                "incidents": [],
-                "missing_monitored_services": [],
-                "summary": {
-                    "total_incidents": 0,
-                    "active_incidents": 0,
-                    "resolved_incidents": 0,
-                    "missing_monitored_services": 0,
-                    "duplicate_report": False,
-                },
-            }
-            log_alerts = []
-            log_alerts_error = "Communication avec l'agent indisponible."
-
-        app.state.history = {
-            "reports": (history["reports"] + [report])[
-                -_REPORT_HISTORY_LIMIT:
-            ],
-            "incidents": analysis["incidents"],
-        }
-
-    proposal = _proposal_for_nginx_state(_nginx_service_state(report))
-    if proposal:
-        log_alerts.append(
-            {
-                "id": "nginx-action-" + proposal["proposal_id"],
-                "title": "Service nginx indisponible",
-                "severity": "high",
-                "priority": "P2",
-                "date": proposal["date"],
-                "count": 1,
-                "evidence": (
-                    "nginx.service est en état "
-                    f"{proposal['service_state']}."
-                ),
-                "recommendation": (
-                    "Redémarrer nginx uniquement après validation explicite."
-                ),
-                "action": {
-                    "proposal_id": proposal["proposal_id"],
-                    "command": _NGINX_RESTART_COMMAND,
-                },
-            }
-        )
-
-    network_monitor = _maybe_network_monitor(report)
-    network_alerts = network_monitor["alerts"]
-    log_alerts.extend(network_alerts)
-
-    _attach_action_proposals(log_alerts)
-    _attach_agent_analyses(log_alerts)
-
-    with app.state.action_lock:
-        action_history = list(app.state.action_history)
-
-    public_alerts = log_alerts
-    if not include_agent_context:
-        public_alerts = [
-            {
-                key: value
-                for key, value in alert.items()
-                if key != "agent_context"
-            }
-            for alert in log_alerts
-        ]
-
-    return {
-        "timestamp": report["timestamp"],
-        "simulation": False,
-        "report": report,
-        "analysis": analysis,
-        "alerts": public_alerts,
-        "alerts_error": log_alerts_error,
-        "action_history": action_history,
-        "network_diagnostics": app.state.network_last_diagnostics,
-        "network_history": (
-            app.state.network_incident_manager.history[-_ACTION_HISTORY_LIMIT:]
-        ),
-        "dns_history": (
-            app.state.dns_monitor.history[-_ACTION_HISTORY_LIMIT:]
-        ),
-        "performance_diagnostics": app.state.performance_last_measurement,
-        "performance_history": (
-            app.state.performance_monitor.history[-_ACTION_HISTORY_LIMIT:]
-        ),
-    }
+    return _server_status_service().build(include_agent_context)
 
 
 def decide_action(request: ActionDecision, http_request: FastAPIRequest):
