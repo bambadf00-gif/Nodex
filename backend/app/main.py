@@ -25,6 +25,7 @@ from nodex_engine.network import (
     correlate_dhcp,
     dns_cache_remediation_allowed,
     DNSMonitor,
+    PerformanceMonitor,
     flush_dns_cache,
     renewal_allowed,
     run_network_diagnostics,
@@ -115,6 +116,8 @@ app.state.network_last_check = 0.0
 app.state.network_last_diagnostics = None
 app.state.dns_monitor = DNSMonitor(history_limit=100)
 app.state.dns_last_measurement = None
+app.state.performance_monitor = PerformanceMonitor(history_limit=100)
+app.state.performance_last_measurement = None
 
 
 def _start_telegram_worker():
@@ -297,6 +300,21 @@ _CHAT_TOOLS = [
             "description": (
                 "Lire le dernier diagnostic DNS en lecture seule: serveurs, "
                 "résolutions, délais, erreurs et latence."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_network_performance",
+            "description": (
+                "Lire les débits, latences, pertes, erreurs et processus "
+                "réseau observés en lecture seule."
             ),
             "parameters": {
                 "type": "object",
@@ -713,9 +731,21 @@ def _network_address_alerts(report):
 def _maybe_network_monitor(report):
     """Runs the read-only network monitor on a bounded interval."""
     now = time.monotonic()
-    if now - app.state.network_last_check < _NETWORK_CHECK_INTERVAL_SECONDS:
+    try:
+        check_interval = float(
+            os.environ.get(
+                "NODEX_NETWORK_MONITOR_INTERVAL",
+                str(_NETWORK_CHECK_INTERVAL_SECONDS),
+            )
+        )
+        if not 5 <= check_interval <= 3600:
+            check_interval = float(_NETWORK_CHECK_INTERVAL_SECONDS)
+    except ValueError:
+        check_interval = float(_NETWORK_CHECK_INTERVAL_SECONDS)
+    if now - app.state.network_last_check < check_interval:
         return {
             "diagnostics": app.state.network_last_diagnostics,
+            "performance": app.state.performance_last_measurement,
             "alerts": [
                 state["incident"]
                 for state in app.state.network_incident_manager.active.values()
@@ -765,6 +795,9 @@ def _maybe_network_monitor(report):
                 "dns": dns_measurement,
             }
         )
+    performance = app.state.performance_monitor.run(report)
+    app.state.performance_last_measurement = performance
+    diagnostics["diagnoses"].extend(performance["diagnoses"])
     update = app.state.network_incident_manager.update(diagnostics)
     return {
         "diagnostics": diagnostics,
@@ -1515,6 +1548,8 @@ def _chat_context(alert_id, status=None):
         "timestamp": report.get("timestamp"),
         "simulation": False,
         "network_diagnostics": app.state.network_last_diagnostics,
+        "dns_history": app.state.dns_monitor.history[-100:],
+        "performance_diagnostics": app.state.performance_last_measurement,
         "metrics": {
             "cpu_usage_percent": (
                 metrics.get("cpu", {}).get("usage_percent")
@@ -2233,6 +2268,28 @@ def _execute_chat_tool(name, arguments, context):
             "cause": diagnosis.get("cause"),
             "confidence": diagnosis.get("confidence"),
             "solution": diagnosis.get("solution"),
+        }
+    if name == "get_network_performance":
+        latest = context.get("performance_diagnostics")
+        if not isinstance(latest, dict):
+            return {"performance": None}
+        return {
+            "timestamp": latest.get("timestamp"),
+            "interfaces": [
+                {
+                    "interface": item.get("interface"),
+                    "is_up": item.get("is_up"),
+                    "speed_mbps": item.get("speed_mbps"),
+                    "bandwidth": item.get("bandwidth"),
+                    "latency": item.get("latency"),
+                    "packet_counters": item.get("packet_counters"),
+                    "connections": item.get("connections"),
+                    "processes": item.get("processes"),
+                    "findings": item.get("findings"),
+                }
+                for item in latest.get("measurements", [])[:10]
+                if isinstance(item, dict)
+            ],
         }
     if name == "get_alerts":
         alerts = context.get("alerts", [])
@@ -3230,6 +3287,10 @@ def _build_server_status(include_agent_context=False):
         ),
         "dns_history": (
             app.state.dns_monitor.history[-_ACTION_HISTORY_LIMIT:]
+        ),
+        "performance_diagnostics": app.state.performance_last_measurement,
+        "performance_history": (
+            app.state.performance_monitor.history[-_ACTION_HISTORY_LIMIT:]
         ),
     }
 

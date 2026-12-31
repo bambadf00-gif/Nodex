@@ -23,6 +23,14 @@ Ce module réalise des diagnostics réseau en lecture seule.
 - `dns_diagnostics.py` : corrèle les faits DNS.
 - `dns_monitor.py` : orchestre la surveillance DNS.
 - `dns_remediation.py` : propose uniquement un vidage de cache autorisé.
+- `performance_monitor.py` : orchestre débits, latence, pertes, erreurs et connexions.
+- `bandwidth_analyzer.py` : calcule les débits entre deux compteurs.
+- `traffic_analyzer.py` : détecte pics, saturation et erreurs.
+- `latency_monitor.py` : mesure ICMP avec limites; utilise mtr s'il existe.
+- `packet_loss_monitor.py` : extrait les deltas d'erreurs et pertes.
+- `process_network_analyzer.py` : associe les connexions aux processus avec masque.
+- `network_congestion_detector.py` : corrèle trafic, latence, pertes et connexions.
+- `performance_diagnostics.py` : produit des causes et solutions prudentes.
 
 ## Sécurité
 

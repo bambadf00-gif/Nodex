@@ -180,6 +180,9 @@ def test_collect_network_info_includes_ips_and_counters(monkeypatch):
             "errors_out": None,
             "drops_in": None,
             "drops_out": None,
+            "packets_sent": None,
+            "packets_received": None,
+            "speed_mbps": None,
         }
     ]
 

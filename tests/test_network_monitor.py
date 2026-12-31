@@ -12,6 +12,10 @@ from nodex_engine.network.dns_diagnostics import correlate_dns
 from nodex_engine.network.dns_performance_analyzer import analyze_dns_results
 from nodex_engine.network.dns_log_analyzer import analyze_dns_logs
 from nodex_engine.network.dns_resolver_checker import _dns_query
+from nodex_engine.network.bandwidth_analyzer import calculate_bandwidth
+from nodex_engine.network.traffic_analyzer import classify_traffic
+from nodex_engine.network.process_network_analyzer import identify_processes
+from nodex_engine.network.performance_diagnostics import diagnose_performance
 
 
 def interface(name="eth0", is_up=True, ipv4=None, mac="00:11:22:33:44:55", gateway="192.0.2.1"):
@@ -456,3 +460,164 @@ def test_dns_udp_timeout(monkeypatch):
     monkeypatch.setattr(socket, "socket", lambda *_args: FakeSocket())
     result = _dns_query("192.0.2.53", "example.com", 1)
     assert result["response_code"] == "TIMEOUT"
+
+
+def test_performance_normal_traffic():
+    previous = {"bytes_received": 1000, "bytes_sent": 500}
+    current = {"bytes_received": 10100, "bytes_sent": 5500, "speed_mbps": 1000}
+    bandwidth = calculate_bandwidth(previous, current, 1)
+    assert bandwidth["rx_bps"] == 72800
+    assert bandwidth["tx_bps"] == 40000
+
+
+def test_ingress_traffic_spike():
+    bandwidth = {"rx_bps": 900_000_000, "tx_bps": 1000, "rx_percent": 90, "tx_percent": 0}
+    findings = classify_traffic(
+        bandwidth,
+        {"drops_in": 0, "drops_out": 0, "errors_in": 0, "errors_out": 0},
+        {"drops_in": 0, "drops_out": 0, "errors_in": 0, "errors_out": 0},
+        previous_bandwidth={"rx_bps": 100_000, "tx_bps": 1000},
+    )
+    assert "rx_saturation" in findings
+
+
+def test_egress_traffic_spike():
+    bandwidth = {"rx_bps": 1000, "tx_bps": 900_000_000, "rx_percent": 0, "tx_percent": 90}
+    findings = classify_traffic(
+        bandwidth,
+        {"drops_in": 0, "drops_out": 0, "errors_in": 0, "errors_out": 0},
+        {"drops_in": 0, "drops_out": 0, "errors_in": 0, "errors_out": 0},
+        previous_bandwidth={"rx_bps": 1000, "tx_bps": 100_000},
+    )
+    assert "tx_saturation" in findings
+
+
+def test_sustained_saturation():
+    diagnosis = diagnose_performance(
+        "eth0",
+        {"rx_bps": 900_000_000, "tx_bps": 1000, "rx_percent": 90, "tx_percent": 0},
+        ["rx_saturation"],
+        [],
+        {},
+        {"active_connections": 10, "waiting_connections": 2, "total_connections": 12},
+        3,
+        {
+            "rx_threshold_percent": 80,
+            "tx_threshold_percent": 80,
+            "latency_threshold_ms": 150,
+            "loss_threshold_percent": 10,
+            "connection_threshold": 500,
+        },
+    )
+    assert diagnosis["priority"] == "P2"
+    assert "Saturation prolongée" in diagnosis["cause"]
+
+
+def test_performance_latency_and_loss():
+    diagnosis = diagnose_performance(
+        "eth0",
+        {"rx_bps": 1000, "tx_bps": 1000, "rx_percent": 1, "tx_percent": 1},
+        [],
+        [{"destination": "1.1.1.1", "reachable": True, "latency_avg_ms": 300, "packet_loss_percent": 20}],
+        {"errors_in": 0, "errors_out": 0, "drops_in": 0, "drops_out": 0},
+        {"active_connections": 10, "waiting_connections": 2, "total_connections": 12},
+        0,
+        {
+            "rx_threshold_percent": 80,
+            "tx_threshold_percent": 80,
+            "latency_threshold_ms": 150,
+            "loss_threshold_percent": 10,
+            "connection_threshold": 500,
+        },
+    )
+    assert diagnosis["priority"] == "P3"
+    assert "Latence élevée" in diagnosis["cause"]
+
+
+def test_interface_errors():
+    diagnosis = diagnose_performance(
+        "eth0",
+        {"rx_bps": 1000, "tx_bps": 1000, "rx_percent": 1, "tx_percent": 1},
+        ["interface_errors"],
+        [],
+        {"errors_in": 5, "errors_out": 2, "drops_in": 0, "drops_out": 0},
+        {"active_connections": 10, "waiting_connections": 2, "total_connections": 12},
+        0,
+        {
+            "rx_threshold_percent": 80,
+            "tx_threshold_percent": 80,
+            "latency_threshold_ms": 150,
+            "loss_threshold_percent": 10,
+            "connection_threshold": 500,
+        },
+    )
+    assert diagnosis["priority"] == "P3"
+    assert "Erreurs" in diagnosis["cause"]
+
+
+def test_many_connections():
+    diagnosis = diagnose_performance(
+        "eth0",
+        {"rx_bps": 1000, "tx_bps": 1000, "rx_percent": 1, "tx_percent": 1},
+        [],
+        [],
+        {},
+        {"active_connections": 600, "waiting_connections": 100, "total_connections": 700},
+        0,
+        {
+            "rx_threshold_percent": 80,
+            "tx_threshold_percent": 80,
+            "latency_threshold_ms": 150,
+            "loss_threshold_percent": 10,
+            "connection_threshold": 500,
+        },
+    )
+    assert diagnosis["priority"] == "P3"
+    assert "connexions" in diagnosis["cause"]
+
+
+def test_process_identification():
+    processes = identify_processes({
+        "connections": [
+            {"pid": 42, "process": "nginx", "status": "ESTABLISHED"},
+            {"pid": 42, "process": "nginx", "status": "ESTABLISHED"},
+            {"pid": 7, "process": "node", "status": "ESTABLISHED"},
+        ]
+    })
+    assert processes[0]["process"] == "nginx"
+    assert processes[0]["connection_count"] == 2
+
+
+def test_unidentified_processes():
+    processes = identify_processes({"connections": []})
+    assert processes == []
+
+
+def test_performance_recovery():
+    diagnosis = diagnose_performance(
+        "eth0",
+        {"rx_bps": 1000, "tx_bps": 1000, "rx_percent": 1, "tx_percent": 1},
+        [],
+        [],
+        {},
+        {"active_connections": 10, "waiting_connections": 2, "total_connections": 12},
+        0,
+        {
+            "rx_threshold_percent": 80,
+            "tx_threshold_percent": 80,
+            "latency_threshold_ms": 150,
+            "loss_threshold_percent": 10,
+            "connection_threshold": 500,
+        },
+    )
+    assert diagnosis is None
+
+
+def test_intermittent_performance_anomaly():
+    findings = classify_traffic(
+        {"rx_bps": 10_000_000, "tx_bps": 1000, "rx_percent": 1, "tx_percent": 0},
+        {"drops_in": 0, "drops_out": 0, "errors_in": 0, "errors_out": 0},
+        {"drops_in": 0, "drops_out": 0, "errors_in": 0, "errors_out": 0},
+        previous_bandwidth={"rx_bps": 100_000, "tx_bps": 1000},
+    )
+    assert "rx_spike" in findings

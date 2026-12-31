@@ -75,6 +75,9 @@ def collect_network_info():
                 "errors_out": getattr(stats, "errout", None) if stats else None,
                 "drops_in": getattr(stats, "dropin", None) if stats else None,
                 "drops_out": getattr(stats, "dropout", None) if stats else None,
+                "packets_sent": getattr(counters, "packets_sent", None) if counters else None,
+                "packets_received": getattr(counters, "packets_recv", None) if counters else None,
+                "speed_mbps": getattr(stats, "speed", None) if stats else None,
             }
         )
 

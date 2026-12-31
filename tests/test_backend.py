@@ -88,6 +88,8 @@ def reset_api_state(monkeypatch, tmp_path):
     app_state.network_last_diagnostics = None
     app_state.dns_monitor = main.DNSMonitor(history_limit=100)
     app_state.dns_last_measurement = None
+    app_state.performance_monitor = main.PerformanceMonitor(history_limit=100)
+    app_state.performance_last_measurement = None
     monkeypatch.setenv("NODEX_API_TOKEN", API_TOKEN)
     monkeypatch.setenv(
         "NODEX_CHAT_MEMORY_DB",
@@ -930,6 +932,7 @@ def test_chat_uses_masked_server_context_and_fixed_system_instructions(
         "get_network_diagnostics",
         "get_dhcp_diagnostics",
         "get_dns_diagnostics",
+        "get_network_performance",
         "get_alerts",
         "get_recent_errors",
         "get_service_status",

@@ -369,6 +369,25 @@ lorsqu'il est disponible. Les modifications de serveurs DNS,
 `/etc/resolv.conf`, NetworkManager et systemd-resolved restent interdites
 sans une future validation humaine dédiée.
 
+## Surveillance des performances réseau
+
+Le module mesure les débits à partir des compteurs de chaque interface.
+Les seuils sont configurables :
+
+```bash
+export NODEX_NETWORK_RX_THRESHOLD_PERCENT="80"
+export NODEX_NETWORK_TX_THRESHOLD_PERCENT="80"
+export NODEX_NETWORK_LATENCY_THRESHOLD_MS="150"
+export NODEX_NETWORK_LOSS_THRESHOLD_PERCENT="10"
+export NODEX_NETWORK_CONNECTION_THRESHOLD="500"
+export NODEX_NETWORK_MONITOR_INTERVAL="30"
+```
+
+La vitesse maximale n'est utilisée que lorsqu'elle est fournie par le système.
+Les processus, connexions et adresses sont masqués dans les rapports publics.
+Aucune action QoS, firewall, terminaison de processus ou limitation de débit
+n'est implémentée.
+
 ## Historique et limites
 
 L'API garde en mémoire les deux rapports précédents nécessaires à la règle

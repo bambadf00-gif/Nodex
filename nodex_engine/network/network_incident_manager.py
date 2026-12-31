@@ -61,6 +61,16 @@ class NetworkIncidentManager:
                     f"serveurs {', '.join(config.get('nameservers', [])) or 'non configurés'}; "
                     f"{diagnosis['cause']}"
                 )
+            elif diagnosis.get("kind") == "performance":
+                performance = diagnosis.get("performance", {})
+                bandwidth = performance.get("bandwidth", {})
+                evidence = (
+                    f"Interface {name} : "
+                    f"RX {bandwidth.get('rx_bps', 0)} b/s "
+                    f"TX {bandwidth.get('tx_bps', 0)} b/s; "
+                    f"processes {len(performance.get('processes', []))}; "
+                    f"findings {', '.join(performance.get('findings', [])) or 'aucun'}."
+                )
             else:
                 evidence = (
                     f"Interface {name} : "
@@ -76,7 +86,9 @@ class NetworkIncidentManager:
             incident = {
                 "id": incident_id,
                 "title": (
-                    f"Problème DNS sur {name}"
+                    f"Performance réseau dégradée sur {name}"
+                    if diagnosis.get("kind") == "performance"
+                    else f"Problème DNS sur {name}"
                     if diagnosis.get("kind") == "dns"
                     else f"Connectivité réseau dégradée sur {name}"
                 ),
