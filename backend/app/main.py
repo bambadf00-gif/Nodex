@@ -19,7 +19,13 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 import psutil
-from nodex_engine.network import NetworkIncidentManager, run_network_diagnostics
+from nodex_engine.network import (
+    NetworkIncidentManager,
+    collect_dhcp,
+    correlate_dhcp,
+    renewal_allowed,
+    run_network_diagnostics,
+)
 from fastapi import Depends, FastAPI, HTTPException, Request as FastAPIRequest
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
@@ -256,6 +262,21 @@ _CHAT_TOOLS = [
             "description": (
                 "Lire le dernier diagnostic réseau en lecture seule: interfaces, "
                 "adresse IPv4, passerelle, Internet, pertes et latence."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_dhcp_diagnostics",
+            "description": (
+                "Lire le dernier diagnostic DHCP en lecture seule: bail, "
+                "serveur, adresse, passerelle, DNS et conflits suspects."
             ),
             "parameters": {
                 "type": "object",
@@ -770,6 +791,36 @@ def _attach_action_proposals(alerts):
     with app.state.action_lock:
         for alert in alerts:
             action_type = alert.get("action_type")
+            if (
+                alert.get("kind") == "dhcp"
+                or (
+                    isinstance(alert.get("agent_context"), dict)
+                    and alert["agent_context"].get("kind") == "dhcp"
+                )
+            ):
+                context = alert.get("agent_context") or {}
+                interface = (
+                    context.get("interface")
+                    if isinstance(context, dict)
+                    else None
+                )
+                if interface and renewal_allowed(interface):
+                    pending = app.state.pending_actions.get(alert["id"])
+                    if pending is None:
+                        pending = {
+                            "proposal_id": secrets.token_urlsafe(24),
+                            "action_type": "dhcp_renew",
+                            "parameters": {"interface": interface},
+                            "date": datetime.now(timezone.utc).isoformat(),
+                        }
+                        app.state.pending_actions[alert["id"]] = pending
+                    alert["action"] = {
+                        "proposal_id": pending["proposal_id"],
+                        "command": (
+                            f"Renouvellement DHCP autorisé pour {interface}"
+                        ),
+                    }
+                continue
             if action_type == "network_reconfigure":
                 context = alert.get("agent_context")
                 interface = (
@@ -1038,6 +1089,8 @@ def _execute_fixed_action(action_type, parameters=None):
         return _execute_nginx_restart()
     if action_type == "network_reconfigure":
         return _execute_network_reconfigure(parameters)
+    if action_type == "dhcp_renew":
+        return _execute_dhcp_renew(parameters)
     if action_type in (
         "ssh_terminate_session",
         "ssh_block_ip",
@@ -1060,6 +1113,57 @@ def _execute_fixed_action(action_type, parameters=None):
     if result.returncode == 0:
         return "success", "Diagnostic exécuté; sortie masquée."
     return "failed", "Diagnostic en échec; sortie masquée."
+
+
+def _execute_dhcp_renew(parameters):
+    if not isinstance(parameters, dict):
+        return "failed", "Interface absente; aucune action exécutée."
+    interface = parameters.get("interface")
+    if (
+        not isinstance(interface, str)
+        or not _NETWORK_INTERFACE.fullmatch(interface)
+        or not renewal_allowed(interface)
+    ):
+        return "failed", "Interface DHCP non autorisée; aucune action exécutée."
+
+    status, result = _run_linux_helper(
+        ["renew-dhcp", "--interface", interface],
+        timeout=30,
+    )
+    if status != "success":
+        return "failed", "Non résolu : renouvellement DHCP refusé ou échoué."
+
+    time.sleep(2)
+    try:
+        report = collect_data_report()
+    except Exception:
+        return "failed", "Non résolu : vérification DHCP impossible."
+    metrics = report.get("metrics")
+    network = metrics.get("network") if isinstance(metrics, dict) else None
+    if not isinstance(network, dict):
+        network = {}
+    dhcp = collect_dhcp(interface)
+    diagnosis = correlate_dhcp(dhcp)
+    if (
+        diagnosis["priority"] in ("P4",)
+        and _has_valid_ipv4(diagnosis["addresses"])
+        and diagnosis["gateway"]
+    ):
+        return "success", f"Résolu : DHCP renouvelé sur {interface}."
+    if _has_valid_ipv4(diagnosis["addresses"]) and diagnosis["gateway"]:
+        return "success", f"Résolu : adresse et passerelle présentes sur {interface}."
+    return "failed", "Non résolu : adresse ou passerelle DHCP toujours absente."
+
+
+def _has_valid_ipv4(addresses):
+    for address in addresses or []:
+        try:
+            parsed = ipaddress.ip_address(address)
+            if parsed.version == 4 and not parsed.is_link_local:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def _execute_network_reconfigure(parameters):
@@ -1984,6 +2088,38 @@ def _execute_chat_tool(name, arguments, context):
         return {
             "timestamp": diagnostics.get("timestamp"),
             "diagnoses": safe_diagnoses,
+        }
+    if name == "get_dhcp_diagnostics":
+        diagnostics = context.get("network_diagnostics")
+        if not isinstance(diagnostics, dict):
+            return {"dhcp": None}
+        dhcp_diagnoses = []
+        for diagnosis in diagnostics.get("diagnoses", [])[:10]:
+            if not isinstance(diagnosis, dict) or diagnosis.get("kind") != "dhcp":
+                continue
+            dhcp = diagnosis.get("dhcp")
+            dhcp_diagnoses.append(
+                {
+                    "interface": diagnosis.get("interface", {}).get("name"),
+                    "manager": dhcp.get("manager") if isinstance(dhcp, dict) else None,
+                    "addresses": dhcp.get("addresses") if isinstance(dhcp, dict) else [],
+                    "gateway": dhcp.get("gateway") if isinstance(dhcp, dict) else None,
+                    "dns_configured": dhcp.get("dns_configured") if isinstance(dhcp, dict) else None,
+                    "lease": dhcp.get("lease") if isinstance(dhcp, dict) else {},
+                    "servers": (
+                        dhcp.get("dhcp_log", {}).get("servers", [])
+                        if isinstance(dhcp, dict)
+                        else []
+                    ),
+                    "priority": diagnosis.get("priority"),
+                    "cause": diagnosis.get("cause"),
+                    "confidence": diagnosis.get("confidence"),
+                    "solution": diagnosis.get("solution"),
+                }
+            )
+        return {
+            "timestamp": diagnostics.get("timestamp"),
+            "dhcp": dhcp_diagnoses,
         }
     if name == "get_alerts":
         alerts = context.get("alerts", [])

@@ -11,6 +11,11 @@ Ce module réalise des diagnostics réseau en lecture seule.
 - `network_diagnostics.py` : corrèle les faits en hypothèses prudentes.
 - `network_incident_manager.py` : déduplique, met à jour et clôture les incidents.
 - `connectivity_monitor.py` : orchestre la surveillance.
+- `dhcp_detector.py` : collecte DHCP en lecture seule.
+- `dhcp_log_analyzer.py` : analyse les journaux DHCP.
+- `dhcp_lease_analyzer.py` : analyse les informations de bail.
+- `dhcp_diagnostics.py` : corrèle les anomalies DHCP.
+- `dhcp_remediation.py` : définit l'allowlist de renouvellement préautorisé.
 
 ## Sécurité
 

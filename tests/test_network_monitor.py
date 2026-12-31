@@ -4,6 +4,10 @@ from nodex_engine.network.interface_detector import detect_interfaces
 from nodex_engine.network.network_diagnostics import correlate
 from nodex_engine.network.network_incident_manager import NetworkIncidentManager
 from nodex_engine.network.packet_loss_analyzer import analyze_ping_output
+from nodex_engine.network.dhcp_diagnostics import correlate_dhcp
+from nodex_engine.network.dhcp_log_analyzer import analyze_dhcp_logs
+from nodex_engine.network.dhcp_lease_analyzer import analyze_lease
+from nodex_engine.network.dhcp_remediation import interface_allowlist, renewal_allowed
 
 
 def interface(name="eth0", is_up=True, ipv4=None, mac="00:11:22:33:44:55", gateway="192.0.2.1"):
@@ -173,3 +177,119 @@ def test_manager_deduplicates_updates_and_closes_recovery():
     assert recovered["resolved"]
     assert manager.active == {}
     assert recovered["history"][-1]["status"] == "resolved"
+
+
+def _dhcp(interface="eth0", addresses="3: eth0 inet 192.0.2.20/24", routes="default via 192.0.2.1 dev eth0", dns=True, lease=None, log=None, link="3: eth0: <UP>"):
+    return {
+        "interface": interface,
+        "manager": "NetworkManager",
+        "addresses": addresses,
+        "routes": routes,
+        "link": link,
+        "dns_configured": dns,
+        "lease": lease or {
+            "expired": False,
+            "renewal_failed": False,
+            "server": "192.0.2.1",
+            "lease_text_available": True,
+        },
+        "log": log or {
+            "events": {},
+            "relevant_lines": [],
+            "servers": ["192.0.2.1"],
+        },
+    }
+
+
+def test_dhcp_functional():
+    result = correlate_dhcp(_dhcp())
+    assert result["priority"] in ("P4",)
+    assert "DHCP fonctionnel" in result["cause"]
+
+
+def test_dhcp_missing_address():
+    result = correlate_dhcp(_dhcp(addresses=""))
+    assert result["priority"] == "P1"
+    assert "Absence d'adresse IPv4" in result["cause"]
+
+
+def test_dhcp_apipa():
+    result = correlate_dhcp(_dhcp(addresses="inet 169.254.20.4/16"))
+    assert result["priority"] == "P2"
+    assert "APIPA" in result["cause"]
+
+
+def test_dhcp_expired_lease():
+    dhcp = _dhcp()
+    dhcp["lease"]["expired"] = True
+    result = correlate_dhcp(dhcp)
+    assert result["priority"] == "P2"
+    assert "expir" in result["cause"].lower()
+
+
+def test_dhcp_server_inaccessible():
+    dhcp = _dhcp()
+    dhcp["log"] = {
+        "events": {"timeout": 2},
+        "relevant_lines": ["DHCP timeout"],
+        "servers": [],
+    }
+    result = correlate_dhcp(dhcp)
+    assert result["priority"] == "P2"
+    assert "Serveur DHCP" in result["cause"]
+
+
+def test_dhcp_renewal_failed():
+    dhcp = _dhcp()
+    dhcp["lease"]["renewal_failed"] = True
+    result = correlate_dhcp(dhcp)
+    assert result["priority"] == "P3"
+    assert "Renouvellement" in result["cause"]
+
+
+def test_dhcp_missing_default_route():
+    result = correlate_dhcp(_dhcp(routes="192.0.2.0/24 dev eth0"))
+    assert result["priority"] == "P2"
+    assert "route par défaut" in result["cause"]
+
+
+def test_dhcp_missing_dns():
+    result = correlate_dhcp(_dhcp(dns=False))
+    assert result["priority"] == "P4"
+    assert "DNS" in result["cause"]
+
+
+def test_dhcp_conflict():
+    dhcp = _dhcp(log={
+        "events": {"conflict": 1},
+        "relevant_lines": ["Address 192.0.2.20 already in use"],
+        "servers": ["192.0.2.1"],
+    })
+    result = correlate_dhcp(dhcp)
+    assert result["priority"] == "P2"
+    assert "Conflit" in result["cause"]
+
+
+def test_dhcp_multiple_servers():
+    dhcp = _dhcp(log={
+        "events": {"offer": 2},
+        "relevant_lines": ["DHCPOFFER server 192.0.2.1", "DHCPOFFER server 192.0.2.2"],
+        "servers": ["192.0.2.1", "192.0.2.2"],
+    })
+    log_result = analyze_dhcp_logs(
+        "\n".join(dhcp["log"]["relevant_lines"])
+    )
+    assert len(log_result["servers"]) >= 2
+
+
+def test_dhcp_lease_expired_parser():
+    lease = analyze_lease("Lease Expired\nDHCP renewal failed")
+    assert lease["expired"] is True
+    assert lease["renewal_failed"] is True
+
+
+def test_dhcp_renewal_policy(monkeypatch):
+    monkeypatch.setenv("NODEX_DHCP_RENEW_INTERFACES", "eth1")
+    monkeypatch.setenv("NODEX_API_INTERFACE", "eth0")
+    assert renewal_allowed("eth1") is True
+    assert renewal_allowed("eth0") is False

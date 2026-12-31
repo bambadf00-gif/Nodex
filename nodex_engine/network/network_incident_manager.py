@@ -42,12 +42,21 @@ class NetworkIncidentManager:
             ipv4 = interface.get("ipv4") or []
             gateway = diagnosis.get("gateway") or {}
 
-            evidence = (
-                f"Interface {name} : "
-                f"état {'UP' if interface.get('is_up') is True else 'DOWN' if interface.get('is_up') is False else 'inconnu'}, "
-                f"IPv4 {', '.join(ipv4) if ipv4 else 'absente'}, "
-                f"passerelle {gateway.get('gateway') or 'absente'}."
-            )
+            if diagnosis.get("kind") == "dhcp":
+                dhcp = diagnosis.get("dhcp", {})
+                evidence = (
+                    f"Interface {name} : "
+                    f"{diagnosis['cause']} "
+                    f"Gestionnaire {dhcp.get('manager', 'unknown')}. "
+                    f"Serveurs DHCP {', '.join(dhcp.get('dhcp_log', {}).get('servers', [])) or 'non identifiés'}."
+                )
+            else:
+                evidence = (
+                    f"Interface {name} : "
+                    f"état {'UP' if interface.get('is_up') is True else 'DOWN' if interface.get('is_up') is False else 'inconnu'}, "
+                    f"IPv4 {', '.join(ipv4) if ipv4 else 'absente'}, "
+                    f"passerelle {gateway.get('gateway') or 'absente'}."
+                )
             test_results = {
                 "gateway": gateway,
                 "internet": diagnosis.get("internet", []),
@@ -78,6 +87,8 @@ class NetworkIncidentManager:
                     "cause": diagnosis["cause"],
                     "confidence": diagnosis["confidence"],
                     "status": status,
+                    "kind": diagnosis.get("kind", "network_connectivity"),
+                    "dhcp": diagnosis.get("dhcp"),
                 },
             }
             self.active[incident_id] = {

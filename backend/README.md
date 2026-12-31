@@ -311,6 +311,31 @@ Cette première version ne propose aucune modification réseau automatique.
 La protection de l'interface API reste conservée dans
 `NODEX_API_INTERFACE` ou `/etc/nodex/api_interface`.
 
+## Diagnostic DHCP
+
+Le module DHCP reste en lecture seule par défaut. Il détecte les adresses APIPA,
+absentes ou conflictuelles, les routes et DNS manquants, les bails expirés,
+les échecs de renouvellement et les journaux DHCP disponibles.
+
+Pour autoriser une proposition de renouvellement sur une interface secondaire :
+
+```bash
+sudo mkdir -p /etc/nodex
+sudo sh -c 'printf "eth1\n" > /etc/nodex/dhcp_renew_interfaces'
+sudo sh -c 'printf "eth0\n" > /etc/nodex/api_interface'
+```
+
+Règle sudoers exacte pour le compte FastAPI :
+
+```text
+nodexserverur ALL=(root) NOPASSWD: /usr/local/libexec/nodex-action-helper renew-dhcp --interface eth1
+```
+
+Après validation, le helper exécute uniquement `networkctl renew` ou
+`nmcli device reapply` selon l'outil disponible, puis l'agent vérifie de
+nouveau IPv4, passerelle et configuration. Sans cette allowlist, aucune
+proposition DHCP de modification n'est créée.
+
 ## Historique et limites
 
 L'API garde en mémoire les deux rapports précédents nécessaires à la règle

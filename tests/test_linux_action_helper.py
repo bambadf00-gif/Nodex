@@ -188,3 +188,37 @@ def test_reconfigure_interface_runs_fixed_networkctl_command(monkeypatch):
     assert commands == [
         (["/usr/bin/networkctl", "reconfigure", "eth1"], 30),
     ]
+
+
+def test_dhcp_renew_requires_allowlist_and_fixed_interface(monkeypatch):
+    monkeypatch.setenv("NODEX_DHCP_RENEW_INTERFACES", "eth1")
+    monkeypatch.delenv("NODEX_API_INTERFACE", raising=False)
+    monkeypatch.setattr(
+        helper,
+        "_run",
+        lambda argv, timeout=15: pytest.fail(
+            "Un appel ne doit pas utiliser cette interface factice."
+        ),
+    )
+    with pytest.raises(helper.HelperError, match="Interface invalide"):
+        helper.renew_dhcp_interface("eth1;id")
+
+
+def test_dhcp_renew_runs_fixed_command(monkeypatch):
+    monkeypatch.setenv("NODEX_DHCP_RENEW_INTERFACES", "eth1")
+    monkeypatch.delenv("NODEX_API_INTERFACE", raising=False)
+    monkeypatch.setattr(helper.os.path, "isfile", lambda path: path == "/usr/bin/nmcli")
+    calls = []
+    monkeypatch.setattr(
+        helper,
+        "_run",
+        lambda argv, timeout=15: calls.append((argv, timeout))
+        or SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+
+    result = helper.renew_dhcp_interface("eth1")
+
+    assert "eth1" in result
+    assert calls == [
+        (["/usr/bin/nmcli", "device", "reapply", "eth1"], 30),
+    ]

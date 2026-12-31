@@ -926,6 +926,7 @@ def test_chat_uses_masked_server_context_and_fixed_system_instructions(
     ] == [
         "get_status",
         "get_network_diagnostics",
+        "get_dhcp_diagnostics",
         "get_alerts",
         "get_recent_errors",
         "get_service_status",
@@ -2326,3 +2327,25 @@ def test_network_reconfiguration_reports_resolved_and_unresolved(monkeypatch):
 
     assert status == "success"
     assert "Résolu" in result
+
+
+def test_dhcp_renewal_proposal_requires_policy(monkeypatch):
+    monkeypatch.setenv("NODEX_DHCP_RENEW_INTERFACES", "eth1")
+    monkeypatch.setenv("NODEX_API_INTERFACE", "eth0")
+    allowed_alert = {
+        "id": "dhcp-eth1",
+        "kind": "dhcp",
+        "agent_context": {"kind": "dhcp", "interface": "eth1"},
+    }
+    blocked_alert = {
+        "id": "dhcp-eth0",
+        "kind": "dhcp",
+        "agent_context": {"kind": "dhcp", "interface": "eth0"},
+    }
+
+    main._attach_action_proposals([allowed_alert, blocked_alert])
+
+    assert allowed_alert["action"]["command"].startswith(
+        "Renouvellement DHCP autorisé"
+    )
+    assert "action" not in blocked_alert
