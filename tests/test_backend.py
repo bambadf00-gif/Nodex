@@ -1992,6 +1992,27 @@ def test_first_user_can_register_login_and_logout_with_session():
         assert second.status_code == 403
 
 
+def test_observability_endpoint_returns_backend_worker_and_notification_health():
+    with TestClient(main.app) as client:
+        response = client.get(
+            "/api/v1/observability",
+            cookies={"nodex_session": TEST_SESSION},
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["backend"]["status"] == "online"
+    assert isinstance(payload["backend"]["cpu_percent"], (int, float))
+    assert isinstance(payload["backend"]["memory_mb"], (int, float))
+    assert "telegram" in payload["workers"]
+    assert "email" in payload["workers"]
+    assert "report" in payload["workers"]
+    assert "telegram" in payload["notifications"]
+    assert "email" in payload["notifications"]
+    assert isinstance(payload["collection"]["success"], int)
+    assert isinstance(payload["agent"]["jobs"], list)
+    assert isinstance(payload["recent_events"], list)
+
+
 def test_telegram_notifies_only_p1_p2_and_adds_fixed_action_buttons(
     monkeypatch,
 ):

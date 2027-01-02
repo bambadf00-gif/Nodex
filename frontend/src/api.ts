@@ -49,6 +49,10 @@ export function getStatus(token: string) {
   return apiRequest<unknown>("/api/v1/status", token);
 }
 
+export function getObservability(token: string) {
+  return apiRequest<unknown>("/api/v1/observability", token);
+}
+
 export function getSettings(token: string) {
   return apiRequest<unknown>("/api/v1/settings", token);
 }

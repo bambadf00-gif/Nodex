@@ -51,6 +51,16 @@ def get_server_status():
     return main.get_server_status()
 
 
+@router.get(
+    "/api/v1/observability",
+    dependencies=[Depends(require_api_token)],
+)
+def get_observability():
+    from backend.app import runtime as main
+
+    return main.get_observability()
+
+
 @router.post(
     "/api/v1/investigations",
     dependencies=[Depends(require_api_token)],

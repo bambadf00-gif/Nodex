@@ -90,6 +90,7 @@ class EmailService:
         status_callback,
         already_sent_callback,
         save_sent_callback,
+        failure_callback=None,
     ):
         next_status_check = 0.0
         while not stop_event.is_set():
@@ -115,4 +116,6 @@ class EmailService:
                 self.logger.exception(
                     "L’envoi d’une alerte e-mail via sendmail a échoué."
                 )
+                if failure_callback is not None:
+                    failure_callback()
                 stop_event.wait(5)

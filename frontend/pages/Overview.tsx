@@ -6,9 +6,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Assistant } from "../components/Assistant";
 import { AuthLanding } from "../components/AuthLanding";
 import {
+  ObservabilityPanel,
+  isObservabilityPayload,
+  type ObservabilityPayload,
+} from "../components/ObservabilityPanel";
+import {
   decideAction as decideActionRequest,
   downloadReport as downloadReportRequest,
   getAuthStatus,
+  getObservability,
   getSettings,
   getReports,
   getStatus,
@@ -148,7 +154,11 @@ type StatusPayload = {
   action_history?: ActionHistoryEntry[];
 };
 
-type DashboardTab = "overview" | "resources" | "settings";
+type DashboardTab =
+  | "overview"
+  | "resources"
+  | "observability"
+  | "settings";
 type Theme = "dark" | "light";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -490,6 +500,8 @@ export function Overview() {
   const [accountExists, setAccountExists] = useState(true);
   const [data, setData] = useState<StatusPayload | null>(null);
   const [settings, setSettings] = useState<ServerSettings | null>(null);
+  const [observability, setObservability] =
+    useState<ObservabilityPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(false);
@@ -636,6 +648,27 @@ export function Overview() {
       setAuthChecked(true);
     })();
   }, [refreshStatus]);
+
+  useEffect(() => {
+    if (activeTab !== "observability" || !token.trim()) return;
+    let cancelled = false;
+    const load = async () => {
+      const { response, body } = await getObservability(token.trim());
+      if (
+        !cancelled &&
+        response.ok &&
+        isObservabilityPayload(body)
+      ) {
+        setObservability(body);
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 10_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeTab, token]);
 
   useEffect(() => {
     if (!autoRefreshEnabled || paused || !token.trim()) return;
@@ -1146,6 +1179,27 @@ export function Overview() {
             <span>Ressources</span>
           </button>
           <button
+            className={activeTab === "observability" ? "is-active" : ""}
+            type="button"
+            aria-current={
+              activeTab === "observability" ? "page" : undefined
+            }
+            onClick={() => setActiveTab("observability")}
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              width="19"
+              height="19"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+            >
+              <path d="M3 12h4l2-7 4 14 2-7h6" />
+            </svg>
+            <span>Observabilité</span>
+          </button>
+          <button
             className={activeTab === "settings" ? "is-active" : ""}
             type="button"
             aria-current={activeTab === "settings" ? "page" : undefined}
@@ -1207,6 +1261,14 @@ export function Overview() {
             />
             {assistantPanel}
           </div>
+        ) : activeTab === "observability" ? (
+          observability ? (
+            <ObservabilityPanel data={observability} />
+          ) : (
+            <main className="observability-page">
+              <p>Chargement de l’observabilité…</p>
+            </main>
+          )
         ) : activeTab === "resources" ? (
           <main className="dashboard resources-dashboard page-enter">
             <div

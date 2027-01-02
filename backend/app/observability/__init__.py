@@ -1,0 +1,1 @@
+"""NODEX self-observability metrics."""

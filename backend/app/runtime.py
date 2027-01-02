@@ -63,6 +63,7 @@ from backend.app.telegram.telegram_service import (
 )
 from backend.app.email.email_service import EmailService
 from backend.app.reports.report_service import ReportService
+from backend.app.observability.observability_service import ObservabilityService
 from backend.app.system.system_context_service import SystemContextService
 from backend.app.network.network_service import NetworkService
 from backend.app.system.system_utility_service import SystemUtilityService
@@ -135,6 +136,7 @@ app.state.dns_monitor = DNSMonitor(history_limit=100)
 app.state.dns_last_measurement = None
 app.state.performance_monitor = PerformanceMonitor(history_limit=100)
 app.state.performance_last_measurement = None
+observability = ObservabilityService(app_state=app.state, process=psutil.Process())
 
 
 def _worker_lifecycle_service():
@@ -796,12 +798,16 @@ def _execute_chat_tool(name, arguments, context):
 
 
 def _call_chat_model_with_explicit_tools(message, context, history=None):
-    return _chat_tools_service().call_with_explicit_tools(
-        message,
-        context,
-        history,
-        _call_chat_model,
-    )
+    try:
+        return _chat_tools_service().call_with_explicit_tools(
+            message,
+            context,
+            history,
+            _call_chat_model,
+        )
+    except HTTPException as error:
+        observability.record_llm_error(error.detail)
+        raise
 
 
 def _call_chat_model(
@@ -822,12 +828,16 @@ def _call_chat_model(
         investigation_tool_call_limit=_INVESTIGATION_TOOL_CALL_LIMIT,
         urlopen=urlopen,
     )
-    return service.call(
-        message,
-        context,
-        history=history,
-        tool_call_limit=tool_call_limit,
-    )
+    try:
+        return service.call(
+            message,
+            context,
+            history=history,
+            tool_call_limit=tool_call_limit,
+        )
+    except HTTPException as error:
+        observability.record_llm_error(error.detail)
+        raise
 
 
 def _telegram_service(call_callback=None):
@@ -857,11 +867,21 @@ def _send_telegram_alerts(alerts, chat_id, include_all=False):
 def _notify_telegram_priority_alerts(alerts, admin_user_id):
     service = _telegram_service()
     service.send_alerts_callback = _send_telegram_alerts
-    app.state.telegram_notified_alerts = service.notify_priority_alerts(
-        alerts,
-        admin_user_id,
-        app.state.telegram_notified_alerts,
-    )
+    before = set(app.state.telegram_notified_alerts)
+    try:
+        app.state.telegram_notified_alerts = service.notify_priority_alerts(
+            alerts,
+            admin_user_id,
+            before,
+        )
+        observability.record_notification(
+            "telegram",
+            True,
+            len(app.state.telegram_notified_alerts - before),
+        )
+    except TelegramUnavailable as error:
+        observability.record_notification("telegram", False, detail=str(error))
+        raise
 
 
 def _process_telegram_update(update, admin_user_id):
@@ -901,7 +921,29 @@ def _email_worker(stop_event):
         stop_event,
         get_server_status,
         lambda: app.state.email_notified_alerts,
-        lambda value: setattr(app.state, "email_notified_alerts", value),
+        _save_email_notified,
+        failure_callback=_record_email_failure,
+    )
+
+
+def _save_email_notified(value):
+    before = set(app.state.email_notified_alerts)
+    app.state.email_notified_alerts = value
+    observability.record_notification(
+        "email",
+        True,
+        len(value - before),
+    )
+
+
+def _record_email_failure():
+    observability.record_notification(
+        "email",
+        False,
+        detail="Envoi d'une alerte e-mail via sendmail échoué.",
+    )
+    observability.record_sendmail_error(
+        "Envoi d'une alerte e-mail via sendmail échoué."
     )
 
 
@@ -910,19 +952,32 @@ def _report_service():
 
 
 def _send_email_report(pdf, filename, summary):
-    _email_service().send_report(pdf, filename, summary)
+    if not _configured_value("email_recipient"):
+        return
+    try:
+        _email_service().send_report(pdf, filename, summary)
+        observability.record_notification("email", True, detail=filename)
+    except (OSError, subprocess.SubprocessError) as error:
+        observability.record_notification("email", False, detail=str(error))
+        observability.record_sendmail_error(str(error))
+        raise
 
 
 def _send_telegram_report(pdf, filename, summary):
     admin_user_id = _configured_value("telegram_admin_user_id")
     if not admin_user_id:
         return
-    _telegram_service().send_document(
-        admin_user_id,
-        filename,
-        pdf,
-        summary,
-    )
+    try:
+        _telegram_service().send_document(
+            admin_user_id,
+            filename,
+            pdf,
+            summary,
+        )
+        observability.record_notification("telegram", True, detail=filename)
+    except TelegramUnavailable as error:
+        observability.record_notification("telegram", False, detail=str(error))
+        raise
 
 
 def _daily_report_worker(stop_event):
@@ -1149,6 +1204,7 @@ def _store_agent_analysis(analysis_key, status, text, tools_used):
         text,
         tools_used,
     )
+    observability.record_agent_job(analysis_key, status)
 
 
 def _agent_analysis_key(alert):
@@ -1224,7 +1280,21 @@ def _server_status_service():
 
 def get_server_status():
     """Expose the server status without private SSH identifiers."""
-    return _build_server_status()
+    started = time.monotonic()
+    try:
+        status = _build_server_status()
+        observability.record_collection(time.monotonic() - started, status=status)
+        return status
+    except (TimeoutError, RuntimeError, ValueError, OSError, HTTPException) as error:
+        observability.record_collection(
+            time.monotonic() - started,
+            error=error,
+        )
+        raise
+
+
+def get_observability():
+    return observability.snapshot()
 
 
 def start_investigation(request: InvestigationRequest):
