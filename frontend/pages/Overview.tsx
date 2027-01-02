@@ -274,6 +274,7 @@ function isServerSettings(value: unknown): value is ServerSettings {
     typeof value.llm_api_key_counts.groq === "number" &&
     typeof value.telegram_bot_token_configured === "boolean" &&
     typeof value.telegram_admin_user_id === "string" &&
+    typeof value.email_recipient === "string" &&
     typeof value.agent_configured === "boolean"
   );
 }

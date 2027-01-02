@@ -60,6 +60,7 @@ from backend.app.telegram.telegram_service import (
     TelegramService,
     TelegramUnavailable,
 )
+from backend.app.email.email_service import EmailService
 from backend.app.system.system_context_service import SystemContextService
 from backend.app.network.network_service import NetworkService
 from backend.app.system.system_utility_service import SystemUtilityService
@@ -77,6 +78,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     _start_agent_analysis_queue_worker()
     if os.environ.get("NODEX_TELEGRAM_BOT_TOKEN"):
         _start_telegram_worker()
+    _start_email_worker()
     try:
         yield
     finally:
@@ -104,6 +106,9 @@ app.state.telegram_admin_user_id = os.environ.get(
 app.state.telegram_notified_alerts = set()
 app.state.telegram_stop_event = None
 app.state.telegram_thread = None
+app.state.email_notified_alerts = set()
+app.state.email_stop_event = None
+app.state.email_thread = None
 app.state.runtime_settings = {}
 app.state.runtime_settings_loaded = False
 app.state.runtime_settings_lock = Lock()
@@ -132,6 +137,10 @@ def _worker_lifecycle_service():
 
 def _start_telegram_worker():
     _worker_lifecycle_service().start_telegram(app, _telegram_worker)
+
+
+def _start_email_worker():
+    _worker_lifecycle_service().start_email(app, _email_worker)
 
 
 def _start_agent_analysis_worker():
@@ -210,6 +219,7 @@ _SETTING_ENV_NAMES = {
     "llm_api_key": "LLM_API_KEY",
     "telegram_bot_token": "NODEX_TELEGRAM_BOT_TOKEN",
     "telegram_admin_user_id": "NODEX_TELEGRAM_ADMIN_USER_ID",
+    "email_recipient": "NODEX_EMAIL_RECIPIENT",
 }
 _LLM_PROVIDERS = {
     "gemini": {
@@ -671,6 +681,7 @@ _PERSISTED_SETTING_NAMES = (
     "llm_active_api_key_indexes",
     "telegram_bot_token",
     "telegram_admin_user_id",
+    "email_recipient",
 )
 _LEGACY_PERSISTED_SETTING_NAMES = (
     "llm_api_keys",
@@ -852,6 +863,24 @@ def _telegram_worker(stop_event):
     service.get_server_status_callback = get_server_status
     service.notify_callback = _notify_telegram_priority_alerts
     service.worker(stop_event)
+
+
+def _email_service(run_callback=None):
+    return EmailService(
+        configured_value=_configured_value,
+        logger=_logger,
+        run_callback=run_callback,
+    )
+
+
+def _email_worker(stop_event):
+    service = _email_service()
+    service.worker(
+        stop_event,
+        get_server_status,
+        lambda: app.state.email_notified_alerts,
+        lambda value: setattr(app.state, "email_notified_alerts", value),
+    )
 
 
 def _investigation_service():

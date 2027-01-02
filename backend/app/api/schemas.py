@@ -42,3 +42,8 @@ class RuntimeSettingsUpdate(BaseModel):
         default=None,
         pattern=r"^([1-9][0-9]{0,19})?$",
     )
+    email_recipient: Optional[str] = Field(
+        default=None,
+        pattern=r"^([^@\s]+@[^@\s]+\.[^@\s]+)?$",
+        max_length=320,
+    )

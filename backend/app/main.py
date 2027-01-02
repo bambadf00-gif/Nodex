@@ -9,21 +9,22 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI
 
 from backend.app.api.routes import router as api_router
-from backend.app import compat
+from backend.app import runtime
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-    compat._ensure_runtime_settings_loaded()
-    compat._worker_lifecycle_service().startup(compat.app)
-    compat._start_agent_analysis_worker()
-    compat._start_agent_analysis_queue_worker()
+    runtime._ensure_runtime_settings_loaded()
+    runtime._worker_lifecycle_service().startup(runtime.app)
+    runtime._start_agent_analysis_worker()
+    runtime._start_agent_analysis_queue_worker()
     if os.environ.get("NODEX_TELEGRAM_BOT_TOKEN"):
-        compat._start_telegram_worker()
+        runtime._start_telegram_worker()
+    runtime._start_email_worker()
     try:
         yield
     finally:
-        compat._worker_lifecycle_service().shutdown(compat.app)
+        runtime._worker_lifecycle_service().shutdown(runtime.app)
 
 
 app = FastAPI(
@@ -44,6 +45,9 @@ app.state.telegram_admin_user_id = ""
 app.state.telegram_notified_alerts = set()
 app.state.telegram_stop_event = None
 app.state.telegram_thread = None
+app.state.email_notified_alerts = set()
+app.state.email_stop_event = None
+app.state.email_thread = None
 app.state.runtime_settings = {}
 app.state.runtime_settings_loaded = False
 app.state.runtime_settings_lock = Lock()

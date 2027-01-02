@@ -72,6 +72,7 @@ class SettingsApiService:
             "telegram_admin_user_id": self.configured_value(
                 "telegram_admin_user_id"
             ),
+            "email_recipient": self.configured_value("email_recipient"),
             "agent_configured": self.agent_is_configured(),
         }
 
@@ -208,6 +209,9 @@ class SettingsApiService:
             settings["telegram_admin_user_id"] = request.telegram_admin_user_id
             self.app_state.telegram_admin_user_id = request.telegram_admin_user_id
             self.app_state.telegram_notified_alerts = set()
+        if request.email_recipient is not None:
+            settings["email_recipient"] = request.email_recipient.strip()
+            self.app_state.email_notified_alerts = set()
         self.persist()
         if self.configured_value("telegram_bot_token"):
             self.start_telegram_worker()

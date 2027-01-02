@@ -14,6 +14,7 @@ PERSISTED_SETTING_NAMES = (
     "llm_active_api_key_indexes",
     "telegram_bot_token",
     "telegram_admin_user_id",
+    "email_recipient",
 )
 LEGACY_PERSISTED_SETTING_NAMES = (
     "llm_api_keys",

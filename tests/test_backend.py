@@ -1,4 +1,4 @@
-"""Tests simulés de l'API FastAPI NODEX."""
+﻿"""Tests simulés de l'API FastAPI NODEX."""
 
 import json
 import sqlite3
@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 from fastapi.testclient import TestClient
 import pytest
 
-from backend.app import compat as main
+from tests.test_compat import main
 
 
 API_TOKEN = "test-only-node-api-token"

@@ -12,6 +12,7 @@ export type ServerSettings = {
   llm_api_key_counts: Record<LlmProvider, number>;
   telegram_bot_token_configured: boolean;
   telegram_admin_user_id: string;
+  email_recipient: string;
   agent_configured: boolean;
 };
 
@@ -24,6 +25,7 @@ export type RuntimeSettingsUpdate = {
   telegram_bot_token?: string;
   clear_telegram_bot_token: boolean;
   telegram_admin_user_id: string;
+  email_recipient: string;
 };
 
 type SettingsPanelProps = {
@@ -54,6 +56,7 @@ export function SettingsPanel({
   const [llmApiKeys, setLlmApiKeys] = useState("");
   const [telegramToken, setTelegramToken] = useState("");
   const [adminUserId, setAdminUserId] = useState("");
+  const [emailRecipient, setEmailRecipient] = useState("");
   const [apiTokenDraft, setApiTokenDraft] = useState("");
   const [clearLlmApiKey, setClearLlmApiKey] = useState(false);
   const [clearTelegramToken, setClearTelegramToken] = useState(false);
@@ -63,6 +66,7 @@ export function SettingsPanel({
     setLlmProvider(settings.llm_provider);
     setModel(settings.llm_model);
     setAdminUserId(settings.telegram_admin_user_id);
+    setEmailRecipient(settings.email_recipient);
   }, [settings]);
 
   const modelOptions = settings?.llm_models[llmProvider] ?? [];
@@ -96,6 +100,7 @@ export function SettingsPanel({
       telegram_bot_token: telegramToken.trim() || undefined,
       clear_telegram_bot_token: clearTelegramToken,
       telegram_admin_user_id: adminUserId.trim(),
+      email_recipient: emailRecipient.trim(),
     });
     if (!saved) return;
     setApiTokenDraft("");
@@ -294,6 +299,37 @@ export function SettingsPanel({
               </label>
             ) : null}
           </div>
+        </section>
+
+        <section
+          className="settings-card settings-card--email"
+          aria-labelledby="email-settings-heading"
+        >
+          <div className="settings-card__heading">
+            <h3 id="email-settings-heading">Notifications e-mail</h3>
+            <span className={`settings-status${settings?.email_recipient ? " is-ready" : ""}`}>
+              {settings
+                ? settings.email_recipient
+                  ? "Alertes P1 et P2"
+                  : "À configurer"
+                : "En attente"}
+            </span>
+          </div>
+          <div className="settings-fields">
+            <label className="token-field">
+              <span>Adresse e-mail destinataire</span>
+              <input
+                type="email"
+                value={emailRecipient}
+                onChange={(event) => setEmailRecipient(event.target.value)}
+                placeholder="admin@example.com"
+                autoComplete="email"
+              />
+            </label>
+          </div>
+          <p className="settings-help">
+            Les alertes P1/P2 sont envoyées via la commande locale sendmail.
+          </p>
         </section>
 
         <p className="settings-security-note">
