@@ -1293,8 +1293,8 @@ def get_server_status():
         raise
 
 
-def get_observability():
-    return observability.snapshot()
+def get_observability(selected_range="1h"):
+    return observability.snapshot(selected_range)
 
 
 def start_investigation(request: InvestigationRequest):

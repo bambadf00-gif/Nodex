@@ -1,36 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
-
-type LlmProvider = "gemini" | "groq";
-
-export type ServerSettings = {
-  llm_base_url: string;
-  llm_provider: LlmProvider;
-  llm_models: Record<LlmProvider, string[]>;
-  llm_model: string;
-  llm_api_key_configured: boolean;
-  llm_api_key_count: number;
-  llm_api_key_counts: Record<LlmProvider, number>;
-  telegram_bot_token_configured: boolean;
-  telegram_admin_user_id: string;
-  email_recipient: string;
-  daily_report_enabled: boolean;
-  daily_report_time: string;
-  agent_configured: boolean;
-};
-
-export type RuntimeSettingsUpdate = {
-  llm_provider?: LlmProvider;
-  llm_model?: string;
-  llm_api_key?: string;
-  llm_api_keys?: string[];
-  clear_llm_api_key?: boolean;
-  telegram_bot_token?: string;
-  clear_telegram_bot_token?: boolean;
-  telegram_admin_user_id?: string;
-  email_recipient?: string;
-  daily_report_enabled?: boolean;
-  daily_report_time?: string;
-};
+import type {
+  LlmProvider,
+  ReportInfo,
+  RuntimeSettingsUpdate,
+  ServerSettings,
+} from "../features/settings/types";
 
 type SettingsPanelProps = {
   authenticated: boolean;
@@ -42,13 +16,9 @@ type SettingsPanelProps = {
   onLoadReports: () => Promise<ReportInfo[]>;
   onTestReport: () => Promise<boolean>;
   onDownloadReport: (date: string) => Promise<void>;
+  onLogout: () => void;
 };
 
-export type ReportInfo = {
-  date: string;
-  filename: string;
-  created_at: string;
-};
 
 export function SettingsPanel({
   authenticated,
@@ -60,6 +30,7 @@ export function SettingsPanel({
   onLoadReports,
   onTestReport,
   onDownloadReport,
+  onLogout,
 }: SettingsPanelProps) {
   const [llmProvider, setLlmProvider] = useState<LlmProvider>("gemini");
   const [model, setModel] = useState("");
@@ -137,6 +108,13 @@ export function SettingsPanel({
     <main className="settings-page">
       <header className="settings-page__intro">
         <h2>Paramètres</h2>
+        <button
+          className="refresh-button"
+          type="button"
+          onClick={onLogout}
+        >
+          Déconnexion
+        </button>
       </header>
 
       <form className="settings-form" onSubmit={(event) => void submit(event)}>

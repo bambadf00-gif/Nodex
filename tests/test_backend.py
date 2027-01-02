@@ -2013,6 +2013,22 @@ def test_observability_endpoint_returns_backend_worker_and_notification_health()
     assert isinstance(payload["recent_events"], list)
 
 
+def test_observability_friendly_error_reduces_exception_chains():
+    friendly = main.observability.friendly_error
+    assert friendly(
+        "502: Le quota du fournisseur est atteint.",
+        "llm",
+    ) == "Le fournisseur LLM a atteint sa limite de requêtes."
+    assert friendly(
+        "La première erreur.\nThe above exception was the direct cause...",
+        "collection",
+    ) == "La première erreur."
+    assert friendly(
+        "Command sendmail returned non-zero exit status.",
+        "sendmail",
+    ) == "Sendmail est indisponible ou a refusé l’envoi."
+
+
 def test_telegram_notifies_only_p1_p2_and_adds_fixed_action_buttons(
     monkeypatch,
 ):

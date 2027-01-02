@@ -1,7 +1,3 @@
-export type ApiErrorBody = {
-  detail?: unknown;
-};
-
 export async function apiRequest<T>(
   path: string,
   _token: string,
@@ -49,8 +45,11 @@ export function getStatus(token: string) {
   return apiRequest<unknown>("/api/v1/status", token);
 }
 
-export function getObservability(token: string) {
-  return apiRequest<unknown>("/api/v1/observability", token);
+export function getObservability(token: string, range: string) {
+  return apiRequest<unknown>(
+    `/api/v1/observability?range=${encodeURIComponent(range)}`,
+    token,
+  );
 }
 
 export function getSettings(token: string) {
@@ -77,7 +76,7 @@ export function testReport(token: string) {
   });
 }
 
-export async function downloadReport(_token: string, reportDate: string) {
+export async function downloadReport(reportDate: string) {
   const response = await fetch(
     `/api/v1/reports/${encodeURIComponent(reportDate)}/download`,
     { credentials: "include" },

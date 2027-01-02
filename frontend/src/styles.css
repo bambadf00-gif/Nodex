@@ -12,6 +12,42 @@
   background: #0a0a0a;
 }
 
+.app-shell .app-sidebar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 20px;
+}
+
+.app-shell .app-brand {
+  justify-self: start;
+}
+
+.app-shell .app-nav {
+  justify-self: center;
+  flex: 0 1 auto;
+  justify-content: center;
+  gap: 8px;
+}
+
+.app-shell .app-sidebar__actions {
+  display: flex;
+  justify-self: end;
+  align-items: center;
+  gap: 10px;
+}
+
+.app-shell .app-sidebar__actions .app-sidebar__status {
+  margin: 0;
+}
+
+.app-shell .app-sidebar__actions .theme-toggle {
+  width: 34px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -27,51 +63,249 @@ body {
   min-height: 100vh;
 }
 
-.observability-page {
-  width: min(1100px, calc(100% - 40px));
+.nodex-observability {
+  width: min(1120px, calc(100% - 40px));
   margin: 0 auto;
-  padding: 32px 0;
+  padding: 48px 0 64px;
+  color: var(--text-primary);
 }
 
-.observability-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+.nodex-observability__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 16px;
+  margin-bottom: 24px;
 }
 
-.observability-grid .settings-card {
-  min-height: 180px;
+.nodex-observability__header h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: clamp(24px, 3vw, 30px);
+  font-weight: 650;
+  letter-spacing: -0.035em;
 }
 
-.observability-grid h3,
-.observability-jobs h3,
-.observability-events h3 {
-  margin-top: 0;
+.nodex-observability__range {
+  display: flex;
+  gap: 6px;
 }
 
-.observability-jobs,
-.observability-events {
-  margin-top: 16px;
+.nodex-observability__range button {
+  min-height: 34px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--surface-raised);
+  padding: 0 12px;
+  color: var(--text-muted);
+  cursor: pointer;
 }
 
-.observability-jobs ul,
-.observability-events ul {
-  padding-left: 18px;
+.nodex-observability__range button.is-active {
+  background: var(--accent-color);
+  color: var(--accent-ink);
 }
 
-.observability-events li.is-error {
+.nodex-observability__metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+  border-radius: 24px;
+  background: var(--surface-bg);
+  padding: 14px;
+}
+
+.nodex-observability__metrics article {
+  display: grid;
+  min-height: 64px;
+  align-content: center;
+  gap: 5px;
+  padding: 0 8px;
+}
+
+.nodex-observability__metrics span {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.nodex-observability__metrics strong {
+  color: var(--text-primary);
+  font-size: clamp(18px, 2.2vw, 26px);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+}
+
+.nodex-observability__metrics strong.is-good {
+  color: #c6f432;
+}
+
+.nodex-observability__metrics strong.is-bad {
   color: #ff9a9d;
 }
 
+.nodex-observability__charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.nodex-observability__charts article {
+  min-height: 190px;
+  border: 1px solid var(--border-color);
+  border-radius: 24px;
+  background: var(--surface-bg);
+  padding: 18px;
+}
+
+.nodex-observability__charts article > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nodex-observability__charts span,
+.nodex-observability__charts small {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.nodex-observability__charts strong {
+  color: var(--text-primary);
+  font-size: 22px;
+}
+
+.nodex-observability__charts small {
+  display: block;
+  margin-top: -6px;
+}
+
+.observability-chart {
+  width: 100%;
+  height: 90px;
+  margin-top: 18px;
+  color: var(--accent-color);
+}
+
+.nodex-observability__errors {
+  margin-top: 16px;
+  border: 0;
+  border-radius: 24px;
+  background: #f4f5f7;
+  padding: 14px;
+  color: #171a21;
+}
+
+.nodex-observability__errors h2 {
+  margin: 0 0 10px;
+  color: #171a21;
+  font-size: 19px;
+  letter-spacing: -0.025em;
+}
+
+.nodex-observability__errors details {
+  border-bottom: 1px solid #d8dbe0;
+  padding: 10px 2px;
+}
+
+.nodex-observability__errors summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.nodex-observability__errors details p {
+  margin: 10px 0 2px;
+  color: #4a505c;
+  overflow-wrap: anywhere;
+}
+
+.nodex-observability__errors footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  color: #4a505c;
+  font-size: 11px;
+}
+
+.nodex-observability__errors footer > div {
+  display: flex;
+  gap: 6px;
+}
+
+.nodex-observability__errors footer button {
+  min-height: 32px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--accent-color);
+  padding: 0 10px;
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+
+.nodex-observability__errors footer button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.observability-page-layout {
+  display: block;
+}
+
+.observability-page-layout.has-assistant {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 380px;
+  gap: 16px;
+  align-items: start;
+}
+
+.observability-page-layout.has-assistant .chat-panel {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: 100%;
+  min-height: 520px;
+  max-height: 720px;
+  border: 0;
+  border-radius: 24px;
+}
+
 @media (max-width: 900px) {
-  .observability-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .nodex-observability__metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .nodex-observability__charts {
+    grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 620px) {
-  .observability-grid {
-    grid-template-columns: 1fr;
+  .nodex-observability {
+    width: calc(100% - 28px);
+    padding-top: 32px;
+  }
+  .nodex-observability__header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .nodex-observability__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-radius: 18px;
+    padding: 11px 8px;
+  }
+  .nodex-observability__metrics article {
+    min-height: 58px;
+    padding: 0 7px;
+  }
+  .nodex-observability__metrics strong {
+    font-size: 18px;
+  }
+  .nodex-observability__charts article,
+  .nodex-observability__errors {
+    border-radius: 18px;
   }
 }
 
@@ -1045,6 +1279,13 @@ textarea:focus-visible {
   margin-bottom: 24px;
 }
 
+.settings-page__intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
 .settings-page__intro h2 {
   margin: 0;
   color: #f2f4f5;
@@ -1085,20 +1326,6 @@ textarea:focus-visible {
   margin-bottom: 18px;
 }
 
-.settings-card__icon {
-  display: grid;
-  width: 42px;
-  height: 42px;
-  flex: 0 0 auto;
-  place-items: center;
-  border: 1px solid #363636;
-  border-radius: 12px;
-  background: #1a1a1a;
-  color: #d2d2d2;
-  font-size: 11px;
-  font-weight: 750;
-}
-
 .settings-card__heading h3 {
   margin: 0;
   color: #ededed;
@@ -1110,13 +1337,6 @@ textarea:focus-visible {
   color: #999;
   font-size: 12px;
   line-height: 1.5;
-}
-
-.settings-api-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  margin-top: 16px;
 }
 
 .settings-fields {
@@ -1139,11 +1359,6 @@ textarea:focus-visible {
 
 .settings-clear input {
   accent-color: #aeb8b0;
-}
-
-.settings-save {
-  justify-self: start;
-  min-width: 210px;
 }
 
 .notice--success {
@@ -1194,6 +1409,23 @@ textarea:focus-visible {
     padding: 10px 16px;
   }
 
+  .app-shell .app-sidebar {
+    display: flex;
+  }
+
+  .app-shell .app-nav {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .app-shell .app-sidebar__actions {
+    margin-left: auto;
+  }
+
+  .app-shell .app-sidebar__status {
+    display: none;
+  }
+
   .app-brand {
     flex: 0 0 auto;
     padding: 0;
@@ -1219,7 +1451,7 @@ textarea:focus-visible {
   }
 
   .app-sidebar__status {
-    display: none;
+    display: inline-flex;
   }
 
   .app-content {
@@ -1250,11 +1482,6 @@ textarea:focus-visible {
   .settings-page {
     width: min(100% - 28px, 480px);
     padding-top: 30px;
-  }
-
-  .settings-api-row {
-    align-items: stretch;
-    flex-direction: column;
   }
 
   .settings-fields {
@@ -1310,21 +1537,21 @@ textarea:focus-visible {
 }
 
 .app-shell {
-  --page-bg: #0c0a10;
-  --sidebar-bg: #100d16;
-  --surface-bg: #15111b;
-  --surface-raised: #1c1725;
-  --input-bg: #100d16;
-  --border-color: #30263a;
-  --border-strong: #493958;
-  --field-border: #30263a;
-  --text-primary: #f2edf7;
-  --text-secondary: #c9c0d3;
-  --text-muted: #9c92a8;
-  --accent-color: #9572ca;
-  --accent-strong: #b99aea;
-  --accent-soft: #2a2037;
-  --accent-ink: #fff;
+  --page-bg: #0f1115;
+  --sidebar-bg: #0f1115;
+  --surface-bg: #1a1d24;
+  --surface-raised: #222630;
+  --input-bg: #0f1115;
+  --border-color: #292d36;
+  --border-strong: #3a404b;
+  --field-border: #292d36;
+  --text-primary: #e8eaed;
+  --text-secondary: #c1c5ce;
+  --text-muted: #a0a6b1;
+  --accent-color: #c6f432;
+  --accent-strong: #c6f432;
+  --accent-soft: #313d17;
+  --accent-ink: #14170c;
   color: var(--text-primary);
   color-scheme: dark;
   background: var(--page-bg);
@@ -1826,12 +2053,6 @@ textarea:focus-visible {
   border-color: var(--accent-color);
   background: var(--accent-color);
   color: var(--accent-ink);
-}
-
-.settings-card__icon {
-  border-color: var(--border-color);
-  background: var(--accent-soft);
-  color: var(--accent-strong);
 }
 
 .settings-clear,
@@ -2957,6 +3178,11 @@ textarea:focus-visible {
   letter-spacing: -0.035em;
 }
 
+.overview-metric__error {
+  color: #ff9a9d;
+  overflow-wrap: anywhere;
+}
+
 .overview-lower-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.9fr) minmax(310px, 0.95fr);
@@ -2989,6 +3215,7 @@ textarea:focus-visible {
 .app-shell[data-theme="light"][data-active-tab="overview"] .alert-workspace {
   background: #fff;
 }
+
 
 .alert-workspace .section-heading {
   align-items: center;
@@ -3860,12 +4087,14 @@ textarea:focus-visible {
 }
 
 .app-shell[data-active-tab="resources"] .app-sidebar,
-.app-shell[data-active-tab="settings"] .app-sidebar {
+.app-shell[data-active-tab="settings"] .app-sidebar,
+.app-shell[data-active-tab="observability"] .app-sidebar {
   border-bottom: 0;
 }
 
 .app-shell[data-active-tab="resources"] .app-sidebar__status,
-.app-shell[data-active-tab="settings"] .app-sidebar__status {
+.app-shell[data-active-tab="settings"] .app-sidebar__status,
+.app-shell[data-active-tab="observability"] .app-sidebar__status {
   gap: 7px;
   border: 0;
   background: transparent;
@@ -3875,7 +4104,8 @@ textarea:focus-visible {
 }
 
 .app-shell[data-active-tab="resources"] .app-nav button,
-.app-shell[data-active-tab="settings"] .app-nav button {
+.app-shell[data-active-tab="settings"] .app-nav button,
+.app-shell[data-active-tab="observability"] .app-nav button {
   border: 0;
   border-radius: 9999px;
   background: var(--surface-raised);
@@ -3883,19 +4113,22 @@ textarea:focus-visible {
 }
 
 .app-shell[data-active-tab="resources"] .app-nav button:hover,
-.app-shell[data-active-tab="settings"] .app-nav button:hover {
+.app-shell[data-active-tab="settings"] .app-nav button:hover,
+.app-shell[data-active-tab="observability"] .app-nav button:hover {
   background: var(--border-strong);
   color: var(--text-primary);
 }
 
 .app-shell[data-active-tab="resources"] .app-nav button.is-active,
-.app-shell[data-active-tab="settings"] .app-nav button.is-active {
+.app-shell[data-active-tab="settings"] .app-nav button.is-active,
+.app-shell[data-active-tab="observability"] .app-nav button.is-active {
   background: var(--accent-color);
   color: var(--accent-ink);
 }
 
 .app-shell[data-active-tab="resources"] .theme-toggle,
-.app-shell[data-active-tab="settings"] .theme-toggle {
+.app-shell[data-active-tab="settings"] .theme-toggle,
+.app-shell[data-active-tab="observability"] .theme-toggle {
   border: 0;
   border-radius: 9999px;
   background: var(--surface-raised);
@@ -3903,7 +4136,8 @@ textarea:focus-visible {
 }
 
 .app-shell[data-active-tab="resources"] .theme-toggle:hover,
-.app-shell[data-active-tab="settings"] .theme-toggle:hover {
+.app-shell[data-active-tab="settings"] .theme-toggle:hover,
+.app-shell[data-active-tab="observability"] .theme-toggle:hover {
   background: var(--accent-color);
   color: var(--accent-ink);
 }
@@ -4216,32 +4450,6 @@ textarea:focus-visible {
   opacity: 1;
 }
 
-.settings-api-row .token-field {
-  width: 100%;
-  max-width: none;
-}
-
-.settings-api-row .refresh-button,
-.settings-save {
-  min-height: 40px;
-  border: 0;
-  border-radius: 9999px;
-  background: var(--accent-color);
-  color: var(--accent-ink);
-}
-
-.settings-save {
-  min-width: 190px;
-  justify-self: start;
-  padding: 0 18px;
-}
-
-.settings-page-layout .settings-card__icon {
-  border: 0;
-  background: var(--accent-color);
-  color: var(--accent-ink);
-}
-
 .settings-page-layout .settings-clear {
   color: var(--text-secondary);
 }
@@ -4295,7 +4503,8 @@ textarea:focus-visible {
 }
 
 .app-shell[data-active-tab="resources"] .chat-launcher,
-.app-shell[data-active-tab="settings"] .chat-launcher {
+.app-shell[data-active-tab="settings"] .chat-launcher,
+.app-shell[data-active-tab="observability"] .chat-launcher {
   display: grid;
   width: 56px;
   height: 56px;
@@ -4309,8 +4518,56 @@ textarea:focus-visible {
   box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
 }
 
+.app-shell[data-active-tab="observability"] .chat-launcher {
+  width: 48px;
+  height: 48px;
+  min-height: 48px;
+}
+
+.app-shell[data-active-tab="observability"] .chat-launcher img {
+  width: 46px;
+  height: 46px;
+}
+
+.app-shell[data-active-tab="observability"] .app-content {
+  background: var(--page-bg);
+}
+
+.app-shell[data-active-tab="observability"] .nodex-observability {
+  width: min(1540px, calc(100% - 44px));
+  padding: 10px 0 32px;
+}
+
+.app-shell[data-active-tab="observability"] .nodex-observability__header {
+  margin-bottom: 90px;
+}
+
+.app-shell[data-active-tab="observability"] .nodex-observability__metrics {
+  min-height: 130px;
+  border-radius: 24px;
+  padding: 14px;
+}
+
+.app-shell[data-active-tab="observability"] .nodex-observability__metrics article {
+  min-height: 95px;
+}
+
+.app-shell[data-active-tab="observability"] .nodex-observability__charts article {
+  min-height: 155px;
+  border-radius: 24px;
+}
+
+.app-shell[data-active-tab="observability"] .observability-chart {
+  height: 70px;
+}
+
+.app-shell[data-active-tab="observability"] .nodex-observability__errors {
+  border-radius: 24px;
+}
+
 .app-shell[data-active-tab="resources"] .chat-launcher:hover,
-.app-shell[data-active-tab="settings"] .chat-launcher:hover {
+.app-shell[data-active-tab="settings"] .chat-launcher:hover,
+.app-shell[data-active-tab="observability"] .chat-launcher:hover {
   border-color: transparent;
   background: var(--accent-color);
   color: var(--accent-ink);
@@ -4318,12 +4575,18 @@ textarea:focus-visible {
 }
 
 .app-shell[data-active-tab="resources"] .chat-launcher img,
-.app-shell[data-active-tab="settings"] .chat-launcher img {
+.app-shell[data-active-tab="settings"] .chat-launcher img,
+.app-shell[data-active-tab="observability"] .chat-launcher img {
   display: block;
   width: 54px;
   height: 54px;
   border-radius: 50%;
   object-fit: contain;
+}
+
+.app-shell[data-active-tab="observability"] .chat-launcher img {
+  width: 46px;
+  height: 46px;
 }
 
 .app-shell[data-active-tab="settings"] .chat-launcher {
@@ -4418,16 +4681,6 @@ textarea:focus-visible {
   font-family: Manrope, Inter, ui-sans-serif, system-ui, sans-serif;
 }
 
-.app-shell[data-active-tab="settings"] .settings-api-row {
-  align-items: flex-end;
-  gap: 10px;
-}
-
-.app-shell[data-active-tab="settings"] .settings-api-row .token-field {
-  flex: 1 1 auto;
-  width: auto;
-}
-
 .app-shell[data-active-tab="settings"] .settings-fields > .token-field {
   width: 100%;
   max-width: none;
@@ -4466,30 +4719,10 @@ textarea:focus-visible {
   opacity: 0.7;
 }
 
-.app-shell[data-active-tab="settings"] .settings-api-row .refresh-button {
-  min-width: 84px;
-  min-height: 33px;
-  border: 0;
-  border-radius: 9999px;
-  background: var(--settings-connect-bg);
-  padding: 0 14px;
-  color: var(--settings-connect-text);
-  font-size: 11px;
-}
-
 .app-shell[data-active-tab="settings"] .settings-card--agent {
   display: flex;
   min-height: 306px;
   flex-direction: column;
-}
-
-.app-shell[data-active-tab="settings"] .settings-card--connection {
-  padding-top: 14px;
-  padding-bottom: 14px;
-}
-
-.app-shell[data-active-tab="settings"] .settings-card--connection .settings-card__heading {
-  margin-bottom: 8px;
 }
 
 .app-shell[data-active-tab="settings"] .settings-card--agent .settings-fields__wide {
@@ -4537,19 +4770,6 @@ textarea:focus-visible {
   line-height: 1.45;
 }
 
-.app-shell[data-active-tab="settings"] .settings-save {
-  min-width: 170px;
-  min-height: 34px;
-  justify-self: start;
-  margin-top: 0;
-  border: 0;
-  border-radius: 9999px;
-  background: var(--accent-color);
-  padding: 0 14px;
-  color: var(--accent-ink);
-  font-size: 11px;
-}
-
 @media (max-width: 1100px) {
   .resources-page-layout.has-assistant,
   .settings-page-layout.has-assistant {
@@ -4589,13 +4809,6 @@ textarea:focus-visible {
     width: calc(100% - 28px);
   }
 
-  .settings-api-row {
-    align-items: stretch;
-  }
-
-  .settings-api-row .refresh-button {
-    flex: 0 0 auto;
-  }
 }
 
 @media (max-width: 620px) {

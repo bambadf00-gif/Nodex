@@ -1,9 +1,13 @@
+import { useState } from "react";
+
 export type ObservabilityPayload = {
   backend: {
     status: string;
     uptime_seconds: number;
     cpu_percent: number;
     memory_mb: number;
+    cpu_history: number[];
+    memory_history: number[];
   };
   collection: {
     success: number;
@@ -18,11 +22,13 @@ export type ObservabilityPayload = {
       success: number;
       failures: number;
       failure_rate_percent: number;
+      last_error: string;
     };
     email: {
       success: number;
       failures: number;
       failure_rate_percent: number;
+      last_error: string;
     };
   };
   workers: Record<string, { running: boolean; stopped: boolean }>;
@@ -44,129 +50,250 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
 export function isObservabilityPayload(
   value: unknown,
 ): value is ObservabilityPayload {
   return (
     isRecord(value) &&
     isRecord(value.backend) &&
+    typeof value.backend.status === "string" &&
+    isNumber(value.backend.cpu_percent) &&
+    isNumber(value.backend.memory_mb) &&
     isRecord(value.collection) &&
+    isNumber(value.collection.success) &&
+    isNumber(value.collection.failures) &&
     isRecord(value.alerts) &&
+    isNumber(value.alerts.current_count) &&
     isRecord(value.notifications) &&
+    isRecord(value.notifications.telegram) &&
+    isNumber(value.notifications.telegram.success) &&
+    isNumber(value.notifications.telegram.failures) &&
+    isRecord(value.notifications.email) &&
+    isNumber(value.notifications.email.success) &&
+    isNumber(value.notifications.email.failures) &&
     isRecord(value.workers) &&
     isRecord(value.agent) &&
+    Array.isArray(value.agent.jobs) &&
     isRecord(value.llm) &&
+    isNumber(value.llm.errors) &&
     isRecord(value.sendmail) &&
+    isNumber(value.sendmail.errors) &&
     Array.isArray(value.recent_events)
   );
 }
 
-function formatUptime(seconds: number): string {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  return `${hours}h ${minutes}min`;
+function Sparkline({ values }: { values?: number[] }) {
+  const numeric = Array.isArray(values)
+    ? values.filter(isNumber)
+    : [];
+  const safe = numeric.length > 0 ? numeric : [0];
+  const min = Math.min(...safe);
+  const max = Math.max(...safe);
+  const range = Math.max(1, max - min);
+  const points = safe
+    .map((value, index) => {
+      const x =
+        safe.length === 1
+          ? 240
+          : (index / (safe.length - 1)) * 480;
+      const y = 76 - ((value - min) / range) * 64;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  return (
+    <svg
+      className="observability-chart"
+      viewBox="0 0 480 82"
+      preserveAspectRatio="none"
+      aria-label="Historique récent"
+    >
+      <polyline
+        points={points}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="3"
+        vectorEffect="non-scaling-stroke"
+      />
+    </svg>
+  );
 }
 
 export function ObservabilityPanel({
   data,
+  range,
+  onRangeChange,
 }: {
   data: ObservabilityPayload;
+  range: string;
+  onRangeChange: (range: string) => void;
 }) {
-  const workerNames: Record<string, string> = {
-    telegram: "Telegram",
-    email: "E-mail",
-    report: "Rapport PDF",
-    agent_analysis: "Analyse agent",
-    agent_queue: "File agent",
-  };
+  const [errorPage, setErrorPage] = useState(0);
+  const pageSize = 5;
+  const errorTypes = [
+    {
+      key: "email",
+      label: "E-mail non envoyé",
+      count: data.notifications.email.failures,
+      detail:
+        data.notifications.email.last_error ||
+        data.sendmail.last_error ||
+        "Aucun détail disponible.",
+    },
+    {
+      key: "collection",
+      label: "Collecte en échec",
+      count: data.collection.failures,
+      detail: data.collection.last_error || "Aucun détail disponible.",
+    },
+    {
+      key: "telegram",
+      label: "Telegram non envoyé",
+      count: data.notifications.telegram.failures,
+      detail:
+        data.notifications.telegram.last_error ||
+        "Aucun détail disponible.",
+    },
+    {
+      key: "llm",
+      label: "Erreur LLM",
+      count: data.llm.errors,
+      detail: data.llm.last_error || "Aucun détail disponible.",
+    },
+  ].filter((error) => error.count > 0);
+  const pageCount = Math.max(1, Math.ceil(errorTypes.length / pageSize));
+  const currentPage = Math.min(errorPage, pageCount - 1);
+  const pageErrors = errorTypes.slice(
+    currentPage * pageSize,
+    (currentPage + 1) * pageSize,
+  );
+  const activeWorkers = Object.values(data.workers).filter(
+    (worker) => worker.running,
+  ).length;
+  const cpuHistory = Array.isArray(data.backend.cpu_history)
+    ? data.backend.cpu_history
+    : [data.backend.cpu_percent];
+  const memoryHistory = Array.isArray(data.backend.memory_history)
+    ? data.backend.memory_history
+    : [data.backend.memory_mb];
+  const backendGood = data.backend.status === "online";
+  const collectionGood = data.collection.failures === 0;
+  const telegramGood = data.notifications.telegram.failures === 0;
+  const emailGood = data.notifications.email.failures === 0;
+
   return (
-    <main className="observability-page">
-      <header className="settings-page__intro">
-        <h2>Observabilité NODEX</h2>
-        <p>État du backend, des workers, des collectes et des notifications.</p>
-      </header>
-      <section className="observability-grid">
-        <article className="settings-card">
-          <h3>Backend</h3>
-          <strong>{data.backend.status === "online" ? "En ligne" : "Hors ligne"}</strong>
-          <p>Uptime : {formatUptime(data.backend.uptime_seconds)}</p>
-          <p>CPU : {data.backend.cpu_percent.toFixed(1)} %</p>
-          <p>RAM : {data.backend.memory_mb.toFixed(1)} Mo</p>
-        </article>
-        <article className="settings-card">
-          <h3>Collecte</h3>
-          <p>Succès : {data.collection.success}</p>
-          <p>Échecs : {data.collection.failures}</p>
-          <p>Dernière durée : {data.collection.last_duration_ms ?? "—"} ms</p>
-          <p>Moyenne : {data.collection.average_duration_ms ?? "—"} ms</p>
-          {data.collection.last_error ? (
-            <p className="notice notice--error">{data.collection.last_error}</p>
-          ) : null}
-        </article>
-        <article className="settings-card">
-          <h3>Alertes</h3>
-          <strong>{data.alerts.current_count}</strong>
-          <p>Alertes actives lors de la dernière collecte.</p>
-        </article>
-        <article className="settings-card">
-          <h3>Notifications</h3>
-          {(["telegram", "email"] as const).map((channel) => {
-            const value = data.notifications[channel];
-            return (
-              <p key={channel}>
-                {channel === "telegram" ? "Telegram" : "E-mail"} :
-                {" "}{value.success} succès, {value.failures} échecs,
-                {" "}{value.failure_rate_percent}% d’échec
-              </p>
-            );
-          })}
-        </article>
-        <article className="settings-card">
-          <h3>Workers</h3>
-          {Object.entries(data.workers).map(([name, worker]) => (
-            <p key={name}>
-              {workerNames[name] ?? name} :
-              {" "}{worker.running ? "actif" : "arrêté"}
-              {worker.stopped ? " · stop demandé" : ""}
-            </p>
+    <main className="nodex-observability">
+      <header className="nodex-observability__header">
+        <h1>Observabilité</h1>
+        <div className="nodex-observability__range" aria-label="Période">
+          {(["1h", "24h", "7j"] as const).map((value) => (
+            <button
+              type="button"
+              key={value}
+              className={range === value ? "is-active" : ""}
+              onClick={() => onRangeChange(value)}
+            >
+              {value}
+            </button>
           ))}
+        </div>
+      </header>
+
+      <section className="nodex-observability__metrics" aria-label="Santé NODEX">
+        <article>
+          <span>Backend</span>
+          <strong className={backendGood ? "is-good" : "is-bad"}>
+            {backendGood ? "En ligne" : "Hors ligne"}
+          </strong>
         </article>
-        <article className="settings-card">
-          <h3>Agent IA</h3>
-          <p>Tentatives sur la dernière heure : {data.agent.attempts_last_hour}</p>
-          <p>Erreurs LLM : {data.llm.errors}</p>
-          {data.llm.last_error ? <p>{data.llm.last_error}</p> : null}
-          <p>Erreurs sendmail : {data.sendmail.errors}</p>
-          {data.sendmail.last_error ? <p>{data.sendmail.last_error}</p> : null}
+        <article>
+          <span>Collecte</span>
+          <strong className={collectionGood ? "is-good" : "is-bad"}>
+            {collectionGood ? "OK" : "Échec"}
+          </strong>
+        </article>
+        <article>
+          <span>Alertes</span>
+          <strong>{data.alerts.current_count}</strong>
+        </article>
+        <article>
+          <span>Workers</span>
+          <strong>{activeWorkers} actifs</strong>
+        </article>
+        <article>
+          <span>Telegram</span>
+          <strong className={telegramGood ? "is-good" : "is-bad"}>
+            {telegramGood ? "OK" : "Échec"}
+          </strong>
+        </article>
+        <article>
+          <span>E-mail</span>
+          <strong className={emailGood ? "is-good" : "is-bad"}>
+            {emailGood ? "OK" : "Échec"}
+          </strong>
         </article>
       </section>
-      <section className="settings-card observability-jobs">
-        <h3>Derniers jobs agent</h3>
-        {data.agent.jobs.length === 0 ? (
-          <p>Aucun job récent.</p>
-        ) : (
-          <ul>
-            {data.agent.jobs.map((job) => (
-              <li key={job.key}>
-                <strong>{job.status}</strong> · {job.key}
-                {job.tools.length ? ` · outils : ${job.tools.join(", ")}` : ""}
-              </li>
-            ))}
-          </ul>
-        )}
+
+      <section className="nodex-observability__charts">
+        <article>
+          <div>
+            <span>CPU agent</span>
+            <strong>{data.backend.cpu_percent.toFixed(1)} %</strong>
+          </div>
+          <Sparkline values={cpuHistory} />
+          <small>0 %</small>
+        </article>
+        <article>
+          <div>
+            <span>RAM agent</span>
+            <strong>{data.backend.memory_mb.toFixed(1)} %</strong>
+          </div>
+          <Sparkline values={memoryHistory} />
+          <small>0 %</small>
+        </article>
       </section>
-      <section className="settings-card observability-events">
-        <h3>Événements récents</h3>
-        {data.recent_events.length === 0 ? (
-          <p>Aucun événement récent.</p>
+
+      <section className="nodex-observability__errors">
+        <h2>Erreurs · {errorTypes.length} types</h2>
+        {errorTypes.length === 0 ? (
+          <p>Aucune erreur récente.</p>
         ) : (
-          <ul>
-            {data.recent_events.slice(0, 20).map((event, index) => (
-              <li key={`${event.date}-${index}`} className={event.success ? "" : "is-error"}>
-                <span>{event.date}</span> · {event.category} · {event.message}
-              </li>
+          <>
+            {pageErrors.map((error) => (
+              <details key={error.key}>
+                <summary>
+                  {error.label} · {error.count} fois
+                </summary>
+                <p>{error.detail}</p>
+              </details>
             ))}
-          </ul>
+            <footer>
+              <span>
+                {errorTypes.length} sur {errorTypes.length} · 5 par page
+              </span>
+              {pageCount > 1 ? (
+                <div>
+                  <button
+                    type="button"
+                    disabled={currentPage === 0}
+                    onClick={() => setErrorPage(currentPage - 1)}
+                  >
+                    Précédent
+                  </button>
+                  <button
+                    type="button"
+                    disabled={currentPage >= pageCount - 1}
+                    onClick={() => setErrorPage(currentPage + 1)}
+                  >
+                    Suivant
+                  </button>
+                </div>
+              ) : null}
+            </footer>
+          </>
         )}
       </section>
     </main>
