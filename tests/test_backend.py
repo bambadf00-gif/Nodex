@@ -12,7 +12,7 @@ import pytest
 from tests.test_compat import main
 
 
-API_TOKEN = "test-only-node-api-token"
+TEST_SESSION = ""
 
 
 def _report(timestamp, cpu=20.0, nginx_state=None):
@@ -90,7 +90,7 @@ def reset_api_state(monkeypatch, tmp_path):
     app_state.dns_last_measurement = None
     app_state.performance_monitor = main.PerformanceMonitor(history_limit=100)
     app_state.performance_last_measurement = None
-    monkeypatch.setenv("NODEX_API_TOKEN", API_TOKEN)
+    global TEST_SESSION
     monkeypatch.setenv(
         "NODEX_CHAT_MEMORY_DB",
         str(tmp_path / "chat_memory.sqlite3"),
@@ -107,6 +107,12 @@ def reset_api_state(monkeypatch, tmp_path):
     monkeypatch.delenv("NODEX_REPAIRABLE_INTERFACES", raising=False)
     monkeypatch.delenv("NODEX_API_INTERFACE", raising=False)
     monkeypatch.setattr(main, "collect_log_alerts", lambda: [])
+    main.settings_repository.create_user(
+        "test@example.com",
+        "password123",
+    )
+    test_user = main.settings_repository.get_user("test@example.com")
+    TEST_SESSION = main.settings_repository.create_session(test_user["id"])
 
 
 def test_status_handles_agent_gateway_timeout(monkeypatch):
@@ -121,7 +127,7 @@ def test_status_handles_agent_gateway_timeout(monkeypatch):
     with TestClient(main.app) as client:
         response = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
 
     assert response.status_code == 200
@@ -159,7 +165,7 @@ def test_status_endpoint_returns_real_report_and_incident_analysis(
     with TestClient(main.app) as client:
         response = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
 
     assert response.status_code == 200
@@ -191,7 +197,7 @@ def test_status_endpoint_surfaces_journal_unavailability(monkeypatch):
     with TestClient(main.app) as client:
         response = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
 
     assert response.status_code == 200
@@ -229,7 +235,7 @@ def test_status_endpoint_does_not_expose_private_ssh_analysis_context(
     with TestClient(main.app) as client:
         response = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
 
     assert response.status_code == 200
@@ -366,12 +372,12 @@ def test_approved_ssh_action_uses_root_helper_and_proposal_is_single_use(
     with TestClient(main.app) as client:
         response = client.post(
             "/api/v1/actions/decide",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"proposal_id": proposal_id, "decision": "approve"},
         )
         repeated = client.post(
             "/api/v1/actions/decide",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"proposal_id": proposal_id, "decision": "approve"},
         )
 
@@ -411,7 +417,7 @@ def test_chat_confirmation_approves_only_matching_alert_proposal(monkeypatch):
     with TestClient(main.app) as client:
         response = client.post(
             "/api/chat",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={
                 "message": "/confirmer-mot-de-passe",
                 "alert_id": "ssh-alert",
@@ -438,7 +444,7 @@ def test_chat_confirmation_without_matching_proposal_executes_nothing(
     with TestClient(main.app) as client:
         response = client.post(
             "/api/chat",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={
                 "message": "/confirmer-session",
                 "alert_id": "not-an-alert",
@@ -472,7 +478,7 @@ def test_explicit_chat_instruction_runs_only_the_selected_fixed_action(
     with TestClient(main.app) as client:
         response = client.post(
             "/api/chat",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={
                 "message": "bloque cette IP pendant 2 minutes",
                 "alert_id": "ssh-alert",
@@ -545,7 +551,7 @@ def test_status_endpoint_keeps_recent_measurements_for_cpu_incidents(
         for _ in range(3):
             response = client.get(
                 "/api/v1/status",
-                headers={"Authorization": "Bearer " + API_TOKEN},
+                cookies={"nodex_session": TEST_SESSION},
             )
             assert response.status_code == 200
 
@@ -564,11 +570,11 @@ def test_inactive_nginx_creates_a_single_p2_action_proposal(monkeypatch):
     with TestClient(main.app) as client:
         response = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
         repeated = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
 
     assert response.status_code == 200
@@ -615,7 +621,7 @@ def test_approval_runs_only_fixed_commands_verifies_and_consumes_proposal(
     with TestClient(main.app) as client:
         status = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
         proposal = next(
             alert
@@ -624,12 +630,12 @@ def test_approval_runs_only_fixed_commands_verifies_and_consumes_proposal(
         )["action"]["proposal_id"]
         response = client.post(
             "/api/v1/actions/decide",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"proposal_id": proposal, "decision": "approve"},
         )
         reused = client.post(
             "/api/v1/actions/decide",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"proposal_id": proposal, "decision": "approve"},
         )
 
@@ -672,7 +678,7 @@ def test_refusal_records_decision_and_suppresses_same_failed_state(monkeypatch):
     with TestClient(main.app) as client:
         status = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
         proposal = next(
             alert
@@ -681,12 +687,12 @@ def test_refusal_records_decision_and_suppresses_same_failed_state(monkeypatch):
         )["action"]["proposal_id"]
         response = client.post(
             "/api/v1/actions/decide",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"proposal_id": proposal, "decision": "reject"},
         )
         after_refusal = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
 
     assert response.status_code == 200
@@ -711,7 +717,7 @@ def test_action_decision_requires_token_and_rejects_command_parameters(
     with TestClient(main.app) as client:
         status = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
         proposal = next(
             alert
@@ -724,7 +730,7 @@ def test_action_decision_requires_token_and_rejects_command_parameters(
         )
         extra_parameter = client.post(
             "/api/v1/actions/decide",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={
                 "proposal_id": proposal,
                 "decision": "approve",
@@ -758,7 +764,7 @@ def test_approval_is_failed_if_nginx_is_not_active_after_restart(monkeypatch):
     with TestClient(main.app) as client:
         status = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
         proposal = next(
             alert
@@ -767,7 +773,7 @@ def test_approval_is_failed_if_nginx_is_not_active_after_restart(monkeypatch):
         )["action"]["proposal_id"]
         response = client.post(
             "/api/v1/actions/decide",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"proposal_id": proposal, "decision": "approve"},
         )
 
@@ -839,12 +845,12 @@ def test_fixed_diagnostic_actions_hide_command_output(
     with TestClient(main.app) as client:
         status = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
         proposal = status.json()["alerts"][0]["action"]
         response = client.post(
             "/api/v1/actions/decide",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"proposal_id": proposal["proposal_id"], "decision": "approve"},
         )
 
@@ -864,7 +870,7 @@ def test_chat_requires_token_and_returns_unconfigured_message(monkeypatch):
         denied = client.post("/api/chat", json={"message": "bonjour"})
         response = client.post(
             "/api/chat",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"message": "bonjour"},
         )
 
@@ -932,7 +938,7 @@ def test_chat_uses_masked_server_context_and_fixed_system_instructions(
     with TestClient(main.app) as client:
         response = client.post(
             "/api/chat",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"message": "Que se passe-t-il ?", "alert_id": "safe-alert"},
         )
 
@@ -1112,23 +1118,23 @@ def test_chat_memory_is_reused_bounded_and_clearable(monkeypatch):
 
     monkeypatch.setattr(main, "_call_chat_model", fake_chat_model)
 
-    headers = {"Authorization": "Bearer " + API_TOKEN}
+    cookies = {"nodex_session": TEST_SESSION}
     with TestClient(main.app) as client:
         first = client.post(
             "/api/chat",
-            headers=headers,
+            cookies=cookies,
             json={"message": "Bonjour"},
         )
         second = client.post(
             "/api/chat",
-            headers=headers,
+            cookies=cookies,
             json={"message": "Tu te souviens ?"},
         )
     with TestClient(main.app) as client:
-        history = client.get("/api/chat/history", headers=headers)
+        history = client.get("/api/chat/history", cookies=cookies)
         unauthorized = client.delete("/api/chat/history")
-        cleared = client.delete("/api/chat/history", headers=headers)
-        empty_history = client.get("/api/chat/history", headers=headers)
+        cleared = client.delete("/api/chat/history", cookies=cookies)
+        empty_history = client.get("/api/chat/history", cookies=cookies)
 
     assert first.status_code == second.status_code == 200
     assert seen_history == [
@@ -1232,7 +1238,7 @@ def test_chat_tools_are_read_only_masked_and_reported(monkeypatch):
     with TestClient(main.app) as client:
         response = client.post(
             "/api/chat",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"message": "Quelles erreurs récentes ?"},
         )
 
@@ -1270,7 +1276,7 @@ def test_chat_reports_safe_provider_authentication_error(monkeypatch):
     with TestClient(main.app) as client:
         response = client.post(
             "/api/chat",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"message": "Bonjour"},
         )
 
@@ -1335,7 +1341,7 @@ def test_chat_retries_without_tools_after_provider_rejects_tool_payload(
     with TestClient(main.app) as client:
         response = client.post(
             "/api/chat",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"message": "Peut-on en parler ?"},
         )
 
@@ -1432,7 +1438,7 @@ def test_chat_enforces_four_tool_calls_per_question(monkeypatch):
     with TestClient(main.app) as client:
         response = client.post(
             "/api/chat",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"message": "Analyse le serveur."},
         )
 
@@ -1648,7 +1654,7 @@ def test_status_alerts_are_available_without_llm_configuration(monkeypatch):
     with TestClient(main.app) as client:
         response = client.get(
             "/api/v1/status",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
 
     assert response.status_code == 200
@@ -1919,16 +1925,16 @@ def test_telegram_config_is_authenticated_and_never_returns_bot_secret(
         denied = client.get("/api/v1/telegram/config")
         status = client.get(
             "/api/v1/telegram/config",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
         saved = client.put(
             "/api/v1/telegram/config",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"admin_user_id": "123456789"},
         )
         invalid = client.put(
             "/api/v1/telegram/config",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"admin_user_id": "admin"},
         )
 
@@ -1938,6 +1944,52 @@ def test_telegram_config_is_authenticated_and_never_returns_bot_secret(
     assert saved.status_code == 200
     assert saved.json()["admin_user_id"] == "123456789"
     assert invalid.status_code == 422
+
+
+def test_first_user_can_register_login_and_logout_with_session():
+    connection = main.settings_repository.connection()
+    connection.execute("DELETE FROM sessions")
+    connection.execute("DELETE FROM users")
+    connection.commit()
+    connection.close()
+    with TestClient(main.app) as client:
+        registered = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "admin@example.com",
+                "password": "password123",
+            },
+        )
+        assert registered.status_code == 200
+        assert registered.json()["authenticated"] is True
+        status = client.get("/api/v1/auth/status").json()
+        assert status["authenticated"] is True
+        assert status["account_exists"] is True
+        assert client.get("/api/v1/settings").status_code == 200
+        assert client.post("/api/v1/auth/logout").status_code == 200
+        status = client.get("/api/v1/auth/status").json()
+        assert status["authenticated"] is False
+        assert status["account_exists"] is True
+        logged_in = client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "admin@example.com",
+                "password": "password123",
+            },
+        )
+        assert logged_in.status_code == 200
+        status = client.get("/api/v1/auth/status").json()
+        assert status["authenticated"] is True
+        assert status["account_exists"] is True
+        assert client.post("/api/v1/auth/logout").status_code == 200
+        second = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "second@example.com",
+                "password": "password123",
+            },
+        )
+        assert second.status_code == 403
 
 
 def test_telegram_notifies_only_p1_p2_and_adds_fixed_action_buttons(
@@ -2184,21 +2236,21 @@ def test_settings_api_keeps_secrets_server_side_and_uses_runtime_llm(
     with TestClient(main.app) as client:
         saved = client.put(
             "/api/v1/settings",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json=settings,
         )
         response = client.post(
             "/api/chat",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"message": "bonjour"},
         )
         config = client.get(
             "/api/v1/settings",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
         )
         cleared = client.put(
             "/api/v1/settings",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={
                 "clear_llm_api_key": True,
                 "clear_telegram_bot_token": True,
@@ -2206,7 +2258,7 @@ def test_settings_api_keeps_secrets_server_side_and_uses_runtime_llm(
         )
         invalid_url = client.put(
             "/api/v1/settings",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"llm_base_url": "https://user:secret@example.invalid/v1"},
         )
 
@@ -2230,7 +2282,7 @@ def test_settings_api_keeps_secrets_server_side_and_uses_runtime_llm(
 
 
 def test_runtime_settings_survive_backend_restart():
-    headers = {"Authorization": "Bearer " + API_TOKEN}
+    cookies = {"nodex_session": TEST_SESSION}
     settings = {
         "llm_base_url": "https://llm.example/v1",
         "llm_model": "test-model",
@@ -2242,12 +2294,12 @@ def test_runtime_settings_survive_backend_restart():
     with TestClient(main.app) as client:
         saved = client.put(
             "/api/v1/settings",
-            headers=headers,
+            cookies=cookies,
             json=settings,
         )
         groq_saved = client.put(
             "/api/v1/settings",
-            headers=headers,
+            cookies=cookies,
             json={
                 "llm_provider": "groq",
                 "llm_model": "openai/gpt-oss-20b",
@@ -2256,7 +2308,7 @@ def test_runtime_settings_survive_backend_restart():
         )
         main.app.state.runtime_settings = {}
         main.app.state.runtime_settings_loaded = False
-        restored = client.get("/api/v1/settings", headers=headers)
+        restored = client.get("/api/v1/settings", cookies=cookies)
 
     assert saved.status_code == 200
     assert saved.json()["llm_api_key_count"] == 2
@@ -2288,7 +2340,7 @@ def test_settings_reject_model_from_another_provider():
     with TestClient(main.app) as client:
         response = client.put(
             "/api/v1/settings",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={
                 "llm_provider": "groq",
                 "llm_model": "gemini-helium",
@@ -2300,6 +2352,7 @@ def test_settings_reject_model_from_another_provider():
 
 def test_legacy_single_provider_keys_migrate_to_gemini_profile():
     with sqlite3.connect(main._runtime_settings_path()) as connection:
+        connection.execute("DROP TABLE IF EXISTS runtime_settings")
         connection.execute(
             """
             CREATE TABLE runtime_settings (
@@ -2339,7 +2392,7 @@ def test_settings_rejects_too_many_api_keys_without_echoing_secrets():
     with TestClient(main.app) as client:
         response = client.put(
             "/api/v1/settings",
-            headers={"Authorization": "Bearer " + API_TOKEN},
+            cookies={"nodex_session": TEST_SESSION},
             json={"llm_api_keys": keys},
         )
 

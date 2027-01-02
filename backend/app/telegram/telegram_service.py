@@ -2,6 +2,7 @@
 
 from urllib.error import HTTPError, URLError
 import json
+from uuid import uuid4
 import sqlite3
 import subprocess
 import time
@@ -98,6 +99,53 @@ class TelegramService:
                     ]
                 }
         return self.call_callback("sendMessage", payload)
+
+    def send_document(self, chat_id, filename, pdf, caption):
+        token = self.configured_value("telegram_bot_token")
+        if not token:
+            raise TelegramUnavailable("Telegram n'est pas configuré.")
+        boundary = "nodex-" + uuid4().hex
+        parts = [
+            (
+                f"--{boundary}\r\n"
+                'Content-Disposition: form-data; name="chat_id"\r\n\r\n'
+                f"{chat_id}\r\n"
+            ),
+            (
+                f"--{boundary}\r\n"
+                'Content-Disposition: form-data; name="caption"\r\n\r\n'
+                f"{caption}\r\n"
+            ),
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="document"; '
+                f'filename="{filename}"\r\n'
+                "Content-Type: application/pdf\r\n\r\n"
+            ),
+        ]
+        body = (
+            "".join(parts).encode("utf-8")
+            + pdf
+            + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        )
+        request = Request(
+            f"https://api.telegram.org/bot{token}/sendDocument",
+            data=body,
+            headers={
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+            },
+            method="POST",
+        )
+        try:
+            with self.urlopen(request, timeout=15) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except (HTTPError, URLError, TimeoutError, json.JSONDecodeError):
+            raise TelegramUnavailable(
+                "L'API Telegram est indisponible."
+            ) from None
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            raise TelegramUnavailable("L'API Telegram a refusé la requête.")
+        return result.get("result")
 
     def send_alerts(self, alerts, chat_id, include_all=False):
         selected = [

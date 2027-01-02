@@ -73,6 +73,8 @@ class SettingsApiService:
                 "telegram_admin_user_id"
             ),
             "email_recipient": self.configured_value("email_recipient"),
+            "daily_report_enabled": self._daily_report_enabled(),
+            "daily_report_time": self._daily_report_time(),
             "agent_configured": self.agent_is_configured(),
         }
 
@@ -212,7 +214,21 @@ class SettingsApiService:
         if request.email_recipient is not None:
             settings["email_recipient"] = request.email_recipient.strip()
             self.app_state.email_notified_alerts = set()
+        if request.daily_report_enabled is not None:
+            settings["daily_report_enabled"] = request.daily_report_enabled
+        if request.daily_report_time is not None:
+            settings["daily_report_time"] = request.daily_report_time
         self.persist()
         if self.configured_value("telegram_bot_token"):
             self.start_telegram_worker()
         return self.safe_runtime_settings()
+
+    def _daily_report_enabled(self):
+        value = self.configured_value("daily_report_enabled")
+        if value in ("", None):
+            return True
+        return value is True or str(value).lower() == "true"
+
+    def _daily_report_time(self):
+        value = self.configured_value("daily_report_time")
+        return value or "23:59"

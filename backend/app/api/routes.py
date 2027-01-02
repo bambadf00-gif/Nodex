@@ -7,12 +7,41 @@ from backend.app.api.schemas import (
     ActionDecision,
     ChatRequest,
     InvestigationRequest,
+    AuthRequest,
     RuntimeSettingsUpdate,
     TelegramAdminConfig,
 )
 
 
 router = APIRouter()
+
+
+@router.get("/api/v1/auth/status")
+def auth_status(request: Request):
+    from backend.app import runtime as main
+
+    return main.auth_status(request)
+
+
+@router.post("/api/v1/auth/register")
+def register(request: AuthRequest):
+    from backend.app import runtime as main
+
+    return main.register_user(request)
+
+
+@router.post("/api/v1/auth/login")
+def login(request: AuthRequest):
+    from backend.app import runtime as main
+
+    return main.login_user(request)
+
+
+@router.post("/api/v1/auth/logout")
+def logout(request: Request):
+    from backend.app import runtime as main
+
+    return main.logout_user(request)
 
 
 @router.get("/api/v1/status", dependencies=[Depends(require_api_token)])
@@ -107,3 +136,33 @@ def update_runtime_settings(request: RuntimeSettingsUpdate):
     from backend.app import runtime as main
 
     return main.update_runtime_settings(request)
+
+
+@router.get(
+    "/api/v1/reports",
+    dependencies=[Depends(require_api_token)],
+)
+def list_daily_reports():
+    from backend.app import runtime as main
+
+    return main.list_daily_reports()
+
+
+@router.post(
+    "/api/v1/reports/test",
+    dependencies=[Depends(require_api_token)],
+)
+def test_daily_report():
+    from backend.app import runtime as main
+
+    return main.test_daily_report()
+
+
+@router.get(
+    "/api/v1/reports/{report_date}/download",
+    dependencies=[Depends(require_api_token)],
+)
+def download_daily_report(report_date: str):
+    from backend.app import runtime as main
+
+    return main.download_daily_report(report_date)

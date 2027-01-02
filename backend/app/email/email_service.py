@@ -1,6 +1,8 @@
 """Send critical NODEX alerts through the local sendmail command."""
 
 import subprocess
+from base64 import b64encode
+from uuid import uuid4
 
 
 class EmailService:
@@ -51,6 +53,36 @@ class EmailService:
             )
             updated.add(alert_id)
         return updated.intersection(active_ids)
+
+    def send_report(self, pdf, filename, summary):
+        recipient = self.configured_value("email_recipient")
+        if not recipient:
+            return
+        boundary = "nodex-" + uuid4().hex
+        encoded = b64encode(pdf).decode("ascii")
+        chunks = [encoded[index:index + 76] for index in range(0, len(encoded), 76)]
+        message = (
+            f"To: {recipient}\n"
+            f"Subject: [NODEX] Rapport quotidien du {filename[13:-4]}\n"
+            f"MIME-Version: 1.0\n"
+            f"Content-Type: multipart/mixed; boundary=\"{boundary}\"\n\n"
+            f"--{boundary}\n"
+            "Content-Type: text/plain; charset=UTF-8\n\n"
+            f"{summary}\n\n"
+            f"--{boundary}\n"
+            "Content-Type: application/pdf; name=\"" + filename + "\"\n"
+            "Content-Disposition: attachment; filename=\"" + filename + "\"\n"
+            "Content-Transfer-Encoding: base64\n\n"
+            + "\n".join(chunks)
+            + f"\n--{boundary}--\n"
+        )
+        self.run_callback(
+            ["sendmail", "-t"],
+            input=message,
+            text=True,
+            check=True,
+            capture_output=True,
+        )
 
     def worker(
         self,

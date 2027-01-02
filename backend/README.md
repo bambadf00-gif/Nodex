@@ -35,9 +35,11 @@ que la surveillance n'est pas disponible plutôt que de présenter l'absence
 d'alertes comme un résultat fiable. Les droits de lecture du journal dépendent de
 l'utilisateur exécutant l'API.
 
-L'endpoint exige un jeton Bearer dans `NODEX_API_TOKEN`. Configurez ce jeton
-dans l'environnement du processus; ne le placez pas dans le dépôt. Si le jeton
-n'est pas configuré, l'API refuse la requête.
+Les endpoints protégés exigent une session créée par la connexion e-mail/mot
+de passe. Le premier visiteur crée le compte administrateur; les comptes
+suivants ne peuvent pas être créés depuis l'interface. Le mot de passe est
+haché avec PBKDF2/SHA-256 et un sel unique. La session est stockée dans un
+cookie HttpOnly SameSite=Strict.
 
 ## Alertes et actions approuvables
 
@@ -211,10 +213,9 @@ permet de choisir un autre emplacement. Sans endpoint, modèle et clé, l'API
 répond `Agent non configuré.` Une erreur du fournisseur est retournée
 explicitement en HTTP 502.
 
-Le jeton `NODEX_API_TOKEN` saisi dans le dashboard est mémorisé dans le
-stockage local du navigateur et réutilisé à son prochain lancement. Il y est
-stocké en clair; ne l'active pas sur un navigateur partagé et protège le profil
-du navigateur.
+Le compte administrateur est créé depuis le dashboard avec l'e-mail et le mot
+de passe. Le mot de passe n'est jamais stocké en clair. La session est valable
+sept jours; déconnectez-vous sur un navigateur partagé.
 
 ## Bot Telegram
 
@@ -247,12 +248,10 @@ d'environnement :
 
 - `NODEX_API_URL` : origine de l'API, sans chemin, par exemple
   `https://hote-prive:8000`.
-- `NODEX_API_TOKEN` : le même jeton que celui configuré pour le backend.
-
-Définissez-les dans l'environnement du conteneur Gateway, sans les mettre dans
-le dépôt ni dans une commande visible dans l'historique du terminal. Après
-configuration, redémarrez le conteneur pour que le Gateway transmette ces
-variables au sous-processus MCP. L'API doit être joignable depuis ce conteneur.
+Le Gateway OpenClaw archivé utilise encore l'ancien jeton Bearer et n'est pas
+compatible avec l'authentification session e-mail/mot de passe. Pour utiliser
+le Gateway, adaptez-le à `POST /api/v1/auth/login` puis transmettez le cookie
+de session au sous-processus MCP.
 Sur le réseau d'une VM, préférez HTTPS; si HTTP est utilisé, limitez strictement
 la liaison réseau et le pare-feu à un réseau privé de confiance.
 
@@ -272,8 +271,6 @@ saisir dans Paramètres. Les valeurs saisies dans l'UI sont persistées en SQLit
 
 ```bash
 python3 -m pip install -r requirements.txt
-read -rsp "Jeton NODEX: " NODEX_API_TOKEN; echo
-export NODEX_API_TOKEN
 read -rsp "Clé API LLM: " LLM_API_KEY; echo
 export LLM_API_KEY
 read -rsp "Token du bot Telegram: " NODEX_TELEGRAM_BOT_TOKEN; echo

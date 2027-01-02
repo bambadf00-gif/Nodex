@@ -4,17 +4,26 @@ import "@fontsource/manrope/latin-600.css";
 import "@fontsource/manrope/latin-700.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Assistant } from "../components/Assistant";
+import { AuthLanding } from "../components/AuthLanding";
 import {
   decideAction as decideActionRequest,
+  downloadReport as downloadReportRequest,
+  getAuthStatus,
   getSettings,
+  getReports,
   getStatus,
   saveSettings,
   startInvestigation as startInvestigationRequest,
+  testReport as testReportRequest,
+  loginAuth,
+  logoutAuth,
+  registerAuth,
 } from "../src/api";
 import {
   SettingsPanel,
   type RuntimeSettingsUpdate,
   type ServerSettings,
+  type ReportInfo,
 } from "../components/SettingsPanel";
 
 const nodexLogo = new URL("../asssets/nodex-logo.svg", import.meta.url).href;
@@ -275,7 +284,18 @@ function isServerSettings(value: unknown): value is ServerSettings {
     typeof value.telegram_bot_token_configured === "boolean" &&
     typeof value.telegram_admin_user_id === "string" &&
     typeof value.email_recipient === "string" &&
+    typeof value.daily_report_enabled === "boolean" &&
+    typeof value.daily_report_time === "string" &&
     typeof value.agent_configured === "boolean"
+  );
+}
+
+function isReportInfo(value: unknown): value is ReportInfo {
+  return (
+    isRecord(value) &&
+    typeof value.date === "string" &&
+    typeof value.filename === "string" &&
+    typeof value.created_at === "string"
   );
 }
 
@@ -466,7 +486,8 @@ export function Overview() {
     }
   });
   const [token, setToken] = useState("");
-  const autoConnectSavedToken = useRef(false);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [accountExists, setAccountExists] = useState(true);
   const [data, setData] = useState<StatusPayload | null>(null);
   const [settings, setSettings] = useState<ServerSettings | null>(null);
   const [loading, setLoading] = useState(false);
@@ -529,20 +550,6 @@ export function Overview() {
   const requestInFlight = useRef(false);
   const requestVersion = useRef(0);
   const telegramConfigToken = useRef("");
-
-  useEffect(() => {
-    try {
-      const savedToken = window.localStorage.getItem("nodex_api_token");
-      if (savedToken) {
-        autoConnectSavedToken.current = true;
-        setToken(savedToken);
-      }
-    } catch {
-      setSettingsError(
-        "Impossible de lire le jeton mémorisé dans le navigateur.",
-      );
-    }
-  }, []);
 
   useEffect(() => {
     try {
@@ -611,10 +618,24 @@ export function Overview() {
   }, []);
 
   useEffect(() => {
-    if (!autoConnectSavedToken.current || !token.trim()) return;
-    autoConnectSavedToken.current = false;
-    void refreshStatus(token.trim());
-  }, [refreshStatus, token]);
+    void (async () => {
+      const { response, body } = await getAuthStatus();
+      if (
+        response.ok &&
+        isRecord(body) &&
+        body.authenticated === true
+      ) {
+        setToken("session");
+        await refreshStatus("session");
+      } else {
+        setToken("");
+      }
+      if (response.ok && isRecord(body)) {
+        setAccountExists(body.account_exists === true);
+      }
+      setAuthChecked(true);
+    })();
+  }, [refreshStatus]);
 
   useEffect(() => {
     if (!autoRefreshEnabled || paused || !token.trim()) return;
@@ -633,11 +654,33 @@ export function Overview() {
       setSettings(null);
       setLastUpdatedAt(null);
       setAutoRefreshEnabled(false);
-      setError("Saisis le jeton API pour charger l’état du serveur.");
+      setError("Connexion requise pour charger l’état du serveur.");
       return;
     }
 
     await refreshStatus(bearerToken);
+  }
+
+  async function authenticate(
+    mode: "login" | "register",
+    email: string,
+    password: string,
+  ): Promise<boolean> {
+    const { response } = mode === "register"
+      ? await registerAuth(email, password)
+      : await loginAuth(email, password);
+    if (!response.ok) return false;
+    setToken("session");
+    await refreshStatus("session");
+    return true;
+  }
+
+  async function logout(): Promise<void> {
+    await logoutAuth();
+    setToken("");
+    setData(null);
+    setSettings(null);
+    setAutoRefreshEnabled(false);
   }
 
   async function startInvestigation(alert: LogAlert) {
@@ -808,7 +851,7 @@ export function Overview() {
   ): Promise<boolean> {
     const bearerToken = token.trim();
     if (!bearerToken) {
-      setSettingsError("Saisis le jeton API NODEX avant d’enregistrer.");
+      setSettingsError("Connexion requise avant d’enregistrer.");
       return false;
     }
 
@@ -828,6 +871,7 @@ export function Overview() {
           ),
         );
       }
+
       setSettings(body);
       setSettingsMessage(
         "Paramètres enregistrés dans SQLite sur le serveur.",
@@ -844,6 +888,36 @@ export function Overview() {
       setSettingsSaving(false);
     }
   }
+
+  const loadReports = useCallback(async (): Promise<ReportInfo[]> => {
+    const bearerToken = token.trim();
+    if (!bearerToken) return [];
+    const { response, body } = await getReports(bearerToken);
+    if (!response.ok || !isRecord(body) || !Array.isArray(body.reports)) {
+      throw new Error("Impossible de charger les rapports.");
+    }
+    return body.reports.filter(isReportInfo);
+  }, [token]);
+
+  const testDailyReport = useCallback(async (): Promise<boolean> => {
+    const bearerToken = token.trim();
+    if (!bearerToken) return false;
+    const { response } = await testReportRequest(bearerToken);
+    return response.ok;
+  }, [token]);
+
+  const downloadDailyReport = useCallback(
+    async (reportDate: string): Promise<void> => {
+      const blob = await downloadReportRequest(token, reportDate);
+      const url = window.URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `nodex-rapport-${reportDate}.pdf`;
+      anchor.click();
+      window.URL.revokeObjectURL(url);
+    },
+    [token],
+  );
 
   const metrics = data?.report.metrics;
   const cpu = asPercent(metrics?.cpu?.usage_percent);
@@ -999,6 +1073,24 @@ export function Overview() {
     />
   ) : null;
 
+  if (!authChecked) {
+    return <main className="auth-landing">Vérification de la session…</main>;
+  }
+
+  if (!token.trim()) {
+    return (
+      <AuthLanding
+        accountExists={accountExists}
+        onLogin={(email, password) =>
+          authenticate("login", email, password)
+        }
+        onRegister={(email, password) =>
+          authenticate("register", email, password)
+        }
+      />
+    );
+  }
+
   return (
     <div
       className="app-shell"
@@ -1088,6 +1180,13 @@ export function Overview() {
         >
           {theme === "dark" ? "Light" : "Dark"}
         </button>
+        <button
+          className="theme-toggle"
+          type="button"
+          onClick={() => void logout()}
+        >
+          Déconnexion
+        </button>
       </aside>
 
       <div className="app-content">
@@ -1096,38 +1195,15 @@ export function Overview() {
             className={`settings-page-layout page-enter${assistantOpen ? " has-assistant" : ""}`}
           >
             <SettingsPanel
-              apiToken={token}
-              connected={Boolean(data && !error)}
               settings={settings}
               saving={settingsSaving}
               message={settingsMessage}
               error={settingsError || error}
-              onApiTokenChange={(value) => {
-                requestVersion.current += 1;
-                setToken(value);
-                setSettingsError("");
-                try {
-                  if (value) {
-                    window.localStorage.setItem("nodex_api_token", value);
-                  } else {
-                    window.localStorage.removeItem("nodex_api_token");
-                  }
-                } catch {
-                  setSettingsError(
-                    "Impossible de mémoriser le jeton dans le navigateur.",
-                  );
-                }
-                setData(null);
-                setSettings(null);
-                setLastUpdatedAt(null);
-                setAutoRefreshEnabled(false);
-                setPaused(false);
-                setError("");
-                setSettingsMessage("");
-                telegramConfigToken.current = "";
-              }}
-              onConnect={() => void connectToApi()}
+              authenticated={Boolean(token.trim())}
               onSave={saveRuntimeSettings}
+              onLoadReports={loadReports}
+              onTestReport={testDailyReport}
+              onDownloadReport={downloadDailyReport}
             />
             {assistantPanel}
           </div>

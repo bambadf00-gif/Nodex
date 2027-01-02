@@ -29,7 +29,8 @@ from nodex_engine.network import (
     renewal_allowed,
     run_network_diagnostics,
 )
-from fastapi import FastAPI, HTTPException, Request as FastAPIRequest
+from fastapi import FastAPI, HTTPException, Response, Request as FastAPIRequest
+from fastapi.responses import JSONResponse
 from backend.app.api.routes import router as api_router
 from backend.app.api.schemas import (
     ActionDecision,
@@ -61,6 +62,7 @@ from backend.app.telegram.telegram_service import (
     TelegramUnavailable,
 )
 from backend.app.email.email_service import EmailService
+from backend.app.reports.report_service import ReportService
 from backend.app.system.system_context_service import SystemContextService
 from backend.app.network.network_service import NetworkService
 from backend.app.system.system_utility_service import SystemUtilityService
@@ -79,6 +81,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     if os.environ.get("NODEX_TELEGRAM_BOT_TOKEN"):
         _start_telegram_worker()
     _start_email_worker()
+    _start_report_worker()
     try:
         yield
     finally:
@@ -109,6 +112,9 @@ app.state.telegram_thread = None
 app.state.email_notified_alerts = set()
 app.state.email_stop_event = None
 app.state.email_thread = None
+app.state.report_stop_event = None
+app.state.report_thread = None
+app.state.command_audit_history = []
 app.state.runtime_settings = {}
 app.state.runtime_settings_loaded = False
 app.state.runtime_settings_lock = Lock()
@@ -141,6 +147,10 @@ def _start_telegram_worker():
 
 def _start_email_worker():
     _worker_lifecycle_service().start_email(app, _email_worker)
+
+
+def _start_report_worker():
+    _worker_lifecycle_service().start_report(app, _daily_report_worker)
 
 
 def _start_agent_analysis_worker():
@@ -220,6 +230,8 @@ _SETTING_ENV_NAMES = {
     "telegram_bot_token": "NODEX_TELEGRAM_BOT_TOKEN",
     "telegram_admin_user_id": "NODEX_TELEGRAM_ADMIN_USER_ID",
     "email_recipient": "NODEX_EMAIL_RECIPIENT",
+    "daily_report_enabled": "NODEX_DAILY_REPORT_ENABLED",
+    "daily_report_time": "NODEX_DAILY_REPORT_TIME",
 }
 _LLM_PROVIDERS = {
     "gemini": {
@@ -575,6 +587,7 @@ def _action_proposal_service():
         same_ip=_same_ip,
         ssh_proposal_expired=_ssh_action_proposal_expired,
         action_history_limit=_ACTION_HISTORY_LIMIT,
+        command_audit_callback=_record_command_audit,
     )
 
 
@@ -682,6 +695,8 @@ _PERSISTED_SETTING_NAMES = (
     "telegram_bot_token",
     "telegram_admin_user_id",
     "email_recipient",
+    "daily_report_enabled",
+    "daily_report_time",
 )
 _LEGACY_PERSISTED_SETTING_NAMES = (
     "llm_api_keys",
@@ -728,7 +743,14 @@ def _mask_investigation_text(value, limit=500):
 
 
 def _run_investigation_command(arguments):
-    return _system_utility_service().run_investigation_command(arguments)
+    output, error = _system_utility_service().run_investigation_command(arguments)
+    _record_command_audit(
+        "investigation",
+        " ".join(arguments),
+        "success" if error is None else "failed",
+        _report_purpose(arguments),
+    )
+    return output, error
 
 
 def _get_service_status(service):
@@ -881,6 +903,228 @@ def _email_worker(stop_event):
         lambda: app.state.email_notified_alerts,
         lambda value: setattr(app.state, "email_notified_alerts", value),
     )
+
+
+def _report_service():
+    return ReportService(configured_value=_configured_value, logger=_logger)
+
+
+def _send_email_report(pdf, filename, summary):
+    _email_service().send_report(pdf, filename, summary)
+
+
+def _send_telegram_report(pdf, filename, summary):
+    admin_user_id = _configured_value("telegram_admin_user_id")
+    if not admin_user_id:
+        return
+    _telegram_service().send_document(
+        admin_user_id,
+        filename,
+        pdf,
+        summary,
+    )
+
+
+def _daily_report_worker(stop_event):
+    _report_service().worker(
+        stop_event,
+        settings_repository.list_command_audit,
+        _send_email_report,
+        _send_telegram_report,
+        settings_repository.append_daily_report,
+        settings_repository.daily_report_exists,
+        _daily_report_enabled,
+        lambda: _configured_value("daily_report_time") or "23:59",
+    )
+
+
+def _record_command_audit(command_type, command, result, purpose):
+    entry = {
+        "date": datetime.now(timezone.utc).isoformat(),
+        "type": command_type,
+        "command": command,
+        "result": result,
+        "purpose": purpose,
+    }
+    app.state.command_audit_history.append(entry)
+    del app.state.command_audit_history[:-10000]
+    try:
+        settings_repository.append_command_audit(entry)
+    except (OSError, sqlite3.Error):
+        _logger.exception(
+            "Impossible de persister une entrée du journal de commandes."
+        )
+
+
+def _daily_report_enabled():
+    value = _configured_value("daily_report_enabled")
+    if value in ("", None):
+        return True
+    return value is True or str(value).lower() == "true"
+
+
+def auth_status(request):
+    token = request.cookies.get("nodex_session")
+    return {
+        "authenticated": bool(token and session_is_valid(token)),
+        "account_exists": settings_repository.user_count() != 0,
+    }
+
+
+def session_is_valid(token):
+    try:
+        return settings_repository.valid_session(token)
+    except (OSError, sqlite3.Error):
+        _logger.exception("Impossible de vérifier la session.")
+        return False
+
+
+def _auth_response(email):
+    response = JSONResponse(
+        {"authenticated": True, "email": email},
+        status_code=200,
+    )
+    return response
+
+
+def register_user(request):
+    email = request.email.strip().lower()
+    if "@" not in email or "." not in email.rsplit("@", 1)[1]:
+        raise HTTPException(status_code=422, detail="Adresse e-mail invalide.")
+    try:
+        if settings_repository.user_count() != 0:
+            raise HTTPException(
+                status_code=403,
+                detail="Le compte administrateur existe déjà.",
+            )
+        settings_repository.create_user(email, request.password)
+        user = settings_repository.get_user(email)
+        token = settings_repository.create_session(user["id"])
+    except (OSError, sqlite3.Error):
+        _logger.exception("Impossible de créer le compte administrateur.")
+        raise HTTPException(
+            status_code=500,
+            detail="Impossible de créer le compte.",
+        ) from None
+    response = _auth_response(email)
+    response.set_cookie(
+        "nodex_session",
+        token,
+        httponly=True,
+        samesite="strict",
+        max_age=604800,
+        path="/",
+    )
+    return response
+
+
+def login_user(request):
+    email = request.email.strip().lower()
+    try:
+        user = settings_repository.get_user(email)
+        if user is None or not settings_repository.verify_password(
+            user,
+            request.password,
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="E-mail ou mot de passe invalide.",
+            )
+        token = settings_repository.create_session(user["id"])
+    except (OSError, sqlite3.Error):
+        _logger.exception("Impossible de connecter l'utilisateur.")
+        raise HTTPException(
+            status_code=500,
+            detail="Impossible de connecter l'utilisateur.",
+        ) from None
+    response = _auth_response(email)
+    response.set_cookie(
+        "nodex_session",
+        token,
+        httponly=True,
+        samesite="strict",
+        max_age=604800,
+        path="/",
+    )
+    return response
+
+
+def logout_user(request):
+    token = request.cookies.get("nodex_session")
+    if token:
+        try:
+            settings_repository.delete_session(token)
+        except (OSError, sqlite3.Error):
+            _logger.exception("Impossible de supprimer la session.")
+    response = JSONResponse({"authenticated": False})
+    response.delete_cookie("nodex_session", path="/")
+    return response
+
+
+def list_daily_reports():
+    return {"reports": settings_repository.list_daily_reports()}
+
+
+def download_daily_report(report_date):
+    report = settings_repository.get_daily_report(report_date)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Rapport introuvable.")
+    return Response(
+        content=report["pdf"],
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{report["filename"]}"'
+            ),
+        },
+    )
+
+
+def test_daily_report():
+    today = datetime.now().astimezone().date().isoformat()
+    entries = settings_repository.list_command_audit()
+    pdf = _report_service().build_pdf(
+        _report_service().daily_entries(entries, datetime.now().astimezone().date()),
+        today,
+    )
+    filename = f"nodex-rapport-test-{today}.pdf"
+    summary = f"Rapport de test NODEX du {today}."
+    email_configured = bool(_configured_value("email_recipient"))
+    telegram_configured = bool(
+        _configured_value("telegram_admin_user_id")
+        and _configured_value("telegram_bot_token")
+    )
+    if not email_configured and not telegram_configured:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Configure un destinataire e-mail ou un administrateur "
+                "Telegram avant le rapport de test."
+            ),
+        )
+    if email_configured:
+        _send_email_report(pdf, filename, summary)
+    if telegram_configured:
+        _send_telegram_report(pdf, filename, summary)
+    return {
+        "status": "sent",
+        "filename": filename,
+        "email_sent": email_configured,
+        "telegram_sent": telegram_configured,
+    }
+
+
+def _report_purpose(arguments):
+    text = " ".join(arguments).lower()
+    if "systemctl" in text:
+        return "Vérifier l'état d'un service systemd."
+    if "journalctl" in text:
+        return "Lire les journaux liés à une alerte."
+    if "ss " in text:
+        return "Vérifier les ports et connexions réseau."
+    if "last " in text:
+        return "Vérifier les connexions récentes."
+    return "Diagnostic de l'agent."
 
 
 def _investigation_service():

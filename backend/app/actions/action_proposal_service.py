@@ -24,6 +24,7 @@ class ActionProposalService:
         same_ip,
         ssh_proposal_expired,
         action_history_limit,
+        command_audit_callback=None,
     ):
         self.app_state = app_state
         self.fixed_actions = fixed_actions
@@ -39,6 +40,7 @@ class ActionProposalService:
         self.same_ip = same_ip
         self.ssh_proposal_expired = ssh_proposal_expired
         self.action_history_limit = action_history_limit
+        self.command_audit_callback = command_audit_callback
 
     def add_history(self, date, decision, result, status):
         with self.app_state.action_lock:
@@ -73,6 +75,8 @@ class ActionProposalService:
                                 "action_type": "dns_flush_cache",
                                 "parameters": {},
                                 "date": datetime.now(timezone.utc).isoformat(),
+                                "reason": alert.get("recommendation")
+                                or "Remédiation DNS approuvée.",
                             }
                             self.app_state.pending_actions[alert["id"]] = pending
                         alert["action"] = {
@@ -101,6 +105,8 @@ class ActionProposalService:
                                 "action_type": "dhcp_renew",
                                 "parameters": {"interface": interface},
                                 "date": datetime.now(timezone.utc).isoformat(),
+                                "reason": alert.get("recommendation")
+                                or "Renouvellement DHCP approuvé.",
                             }
                             self.app_state.pending_actions[alert["id"]] = pending
                         alert["action"] = {
@@ -130,6 +136,8 @@ class ActionProposalService:
                             "action_type": "network_reconfigure",
                             "parameters": {"interface": interface},
                             "date": datetime.now(timezone.utc).isoformat(),
+                            "reason": alert.get("recommendation")
+                            or "Reconfiguration réseau approuvée.",
                         }
                         self.app_state.pending_actions[alert["id"]] = pending
                     alert["action"] = {
@@ -152,6 +160,8 @@ class ActionProposalService:
                         "proposal_id": secrets.token_urlsafe(24),
                         "action_type": action_type,
                         "date": datetime.now(timezone.utc).isoformat(),
+                        "reason": alert.get("recommendation")
+                        or "Action réseau approuvée.",
                     }
                     self.app_state.pending_actions[alert["id"]] = pending
                 alert["action"] = {
@@ -350,6 +360,8 @@ class ActionProposalService:
                     "parameters": parameters,
                     "alert_date": alert["date"],
                     "date": datetime.now(timezone.utc).isoformat(),
+                    "reason": alert.get("recommendation")
+                    or "Action SSH approuvée.",
                 }
                 self.app_state.pending_actions[key] = pending
         result = {
@@ -462,6 +474,22 @@ class ActionProposalService:
                 pending.get("action_type", "nginx_restart"),
                 pending.get("parameters"),
             )
+            if self.command_audit_callback is not None:
+                action_type = pending.get("action_type", "nginx_restart")
+                fixed = self.fixed_actions.get(action_type)
+                command = fixed[0] if fixed else action_type
+                parameters = pending.get("parameters", {})
+                if parameters:
+                    command += " " + " ".join(
+                        f"{key}={value}" for key, value in parameters.items()
+                    )
+                self.command_audit_callback(
+                    "action",
+                    command,
+                    status,
+                    pending.get("reason")
+                    or "Action approuvée par l'administrateur.",
+                )
             action_history = self.add_action_history(
                 date,
                 "approved",

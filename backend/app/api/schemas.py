@@ -28,6 +28,12 @@ class TelegramAdminConfig(BaseModel):
     admin_user_id: str = Field(pattern=r"^[1-9][0-9]{0,19}$")
 
 
+class AuthRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=8, max_length=128)
+
+
 class RuntimeSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     llm_provider: Optional[Literal["gemini", "groq"]] = None
@@ -46,4 +52,9 @@ class RuntimeSettingsUpdate(BaseModel):
         default=None,
         pattern=r"^([^@\s]+@[^@\s]+\.[^@\s]+)?$",
         max_length=320,
+    )
+    daily_report_enabled: Optional[bool] = None
+    daily_report_time: Optional[str] = Field(
+        default=None,
+        pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$",
     )

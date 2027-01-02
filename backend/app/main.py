@@ -21,6 +21,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     if os.environ.get("NODEX_TELEGRAM_BOT_TOKEN"):
         runtime._start_telegram_worker()
     runtime._start_email_worker()
+    runtime._start_report_worker()
     try:
         yield
     finally:
@@ -48,6 +49,9 @@ app.state.telegram_thread = None
 app.state.email_notified_alerts = set()
 app.state.email_stop_event = None
 app.state.email_thread = None
+app.state.report_stop_event = None
+app.state.report_thread = None
+app.state.command_audit_history = []
 app.state.runtime_settings = {}
 app.state.runtime_settings_loaded = False
 app.state.runtime_settings_lock = Lock()

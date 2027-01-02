@@ -13,43 +13,53 @@ export type ServerSettings = {
   telegram_bot_token_configured: boolean;
   telegram_admin_user_id: string;
   email_recipient: string;
+  daily_report_enabled: boolean;
+  daily_report_time: string;
   agent_configured: boolean;
 };
 
 export type RuntimeSettingsUpdate = {
-  llm_provider: LlmProvider;
-  llm_model: string;
+  llm_provider?: LlmProvider;
+  llm_model?: string;
   llm_api_key?: string;
   llm_api_keys?: string[];
-  clear_llm_api_key: boolean;
+  clear_llm_api_key?: boolean;
   telegram_bot_token?: string;
-  clear_telegram_bot_token: boolean;
-  telegram_admin_user_id: string;
-  email_recipient: string;
+  clear_telegram_bot_token?: boolean;
+  telegram_admin_user_id?: string;
+  email_recipient?: string;
+  daily_report_enabled?: boolean;
+  daily_report_time?: string;
 };
 
 type SettingsPanelProps = {
-  apiToken: string;
-  connected: boolean;
+  authenticated: boolean;
   settings: ServerSettings | null;
   saving: boolean;
   message: string;
   error: string;
-  onApiTokenChange: (value: string) => void;
-  onConnect: () => void;
   onSave: (value: RuntimeSettingsUpdate) => Promise<boolean>;
+  onLoadReports: () => Promise<ReportInfo[]>;
+  onTestReport: () => Promise<boolean>;
+  onDownloadReport: (date: string) => Promise<void>;
+};
+
+export type ReportInfo = {
+  date: string;
+  filename: string;
+  created_at: string;
 };
 
 export function SettingsPanel({
-  apiToken,
-  connected,
+  authenticated,
   settings,
   saving,
   message,
   error,
-  onApiTokenChange,
-  onConnect,
   onSave,
+  onLoadReports,
+  onTestReport,
+  onDownloadReport,
 }: SettingsPanelProps) {
   const [llmProvider, setLlmProvider] = useState<LlmProvider>("gemini");
   const [model, setModel] = useState("");
@@ -57,7 +67,10 @@ export function SettingsPanel({
   const [telegramToken, setTelegramToken] = useState("");
   const [adminUserId, setAdminUserId] = useState("");
   const [emailRecipient, setEmailRecipient] = useState("");
-  const [apiTokenDraft, setApiTokenDraft] = useState("");
+  const [dailyReportEnabled, setDailyReportEnabled] = useState(true);
+  const [dailyReportTime, setDailyReportTime] = useState("23:59");
+  const [reports, setReports] = useState<ReportInfo[]>([]);
+  const [reportTestMessage, setReportTestMessage] = useState("");
   const [clearLlmApiKey, setClearLlmApiKey] = useState(false);
   const [clearTelegramToken, setClearTelegramToken] = useState(false);
 
@@ -67,6 +80,8 @@ export function SettingsPanel({
     setModel(settings.llm_model);
     setAdminUserId(settings.telegram_admin_user_id);
     setEmailRecipient(settings.email_recipient);
+    setDailyReportEnabled(settings.daily_report_enabled);
+    setDailyReportTime(settings.daily_report_time);
   }, [settings]);
 
   const modelOptions = settings?.llm_models[llmProvider] ?? [];
@@ -101,66 +116,28 @@ export function SettingsPanel({
       clear_telegram_bot_token: clearTelegramToken,
       telegram_admin_user_id: adminUserId.trim(),
       email_recipient: emailRecipient.trim(),
+      daily_report_enabled: dailyReportEnabled,
+      daily_report_time: dailyReportTime,
     });
     if (!saved) return;
-    setApiTokenDraft("");
     setLlmApiKeys("");
     setTelegramToken("");
     setClearLlmApiKey(false);
     setClearTelegramToken(false);
   }
 
+  useEffect(() => {
+    if (!authenticated || !settings) return;
+    void onLoadReports()
+      .then(setReports)
+      .catch(() => setReports([]));
+  }, [authenticated, settings, onLoadReports]);
+
   return (
     <main className="settings-page">
       <header className="settings-page__intro">
         <h2>Paramètres</h2>
       </header>
-
-      <section
-        className="settings-card settings-card--connection"
-        aria-labelledby="api-settings-heading"
-      >
-        <div className="settings-card__heading">
-          <h3 id="api-settings-heading">Connexion Nodex</h3>
-          <span
-            className={`settings-status${connected ? " is-ready" : ""}`}
-            role="status"
-          >
-            {connected ? "Connecté" : "Non connecté"}
-          </span>
-        </div>
-        <div className="settings-api-row">
-          <label className="token-field">
-            <span>Jeton API Nodex</span>
-            <input
-              type="password"
-              value={apiTokenDraft}
-              onChange={(event) => {
-                setApiTokenDraft(event.target.value);
-                onApiTokenChange(event.target.value);
-              }}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={
-                apiToken
-                  ? "Jeton mémorisé · laisser vide pour le conserver"
-                  : "Saisis le jeton du backend"
-              }
-            />
-          </label>
-          <button
-            className="refresh-button"
-            type="button"
-            onClick={() => {
-              onConnect();
-              setApiTokenDraft("");
-            }}
-            disabled={!apiToken.trim()}
-          >
-            Connecter
-          </button>
-        </div>
-      </section>
 
       <form className="settings-form" onSubmit={(event) => void submit(event)}>
         <section
@@ -240,6 +217,27 @@ export function SettingsPanel({
               </label>
             ) : null}
           </div>
+          <button
+            className="refresh-button"
+            type="button"
+            onClick={() =>
+              void onSave({
+                llm_provider: llmProvider,
+                llm_model: model.trim(),
+                llm_api_keys:
+                  llmApiKeys.trim().length > 0
+                    ? llmApiKeys
+                        .split(/\r?\n/)
+                        .map((key) => key.trim())
+                        .filter(Boolean)
+                    : undefined,
+                clear_llm_api_key: clearLlmApiKey,
+              })
+            }
+            disabled={saving || !authenticated}
+          >
+            {saving ? "Enregistrement…" : "Enregistrer l’agent IA"}
+          </button>
         </section>
 
         <section
@@ -299,6 +297,20 @@ export function SettingsPanel({
               </label>
             ) : null}
           </div>
+          <button
+            className="refresh-button"
+            type="button"
+            onClick={() =>
+              void onSave({
+                telegram_bot_token: telegramToken.trim() || undefined,
+                clear_telegram_bot_token: clearTelegramToken,
+                telegram_admin_user_id: adminUserId.trim(),
+              })
+            }
+            disabled={saving || !authenticated}
+          >
+            {saving ? "Enregistrement…" : "Enregistrer Telegram"}
+          </button>
         </section>
 
         <section
@@ -330,6 +342,102 @@ export function SettingsPanel({
           <p className="settings-help">
             Les alertes P1/P2 sont envoyées via la commande locale sendmail.
           </p>
+          <button
+            className="refresh-button"
+            type="button"
+            onClick={() =>
+              void onSave({ email_recipient: emailRecipient.trim() })
+            }
+            disabled={saving || !authenticated}
+          >
+            {saving ? "Enregistrement…" : "Enregistrer l’adresse e-mail"}
+          </button>
+        </section>
+
+        <section
+          className="settings-card settings-card--report"
+          aria-labelledby="report-settings-heading"
+        >
+          <div className="settings-card__heading">
+            <h3 id="report-settings-heading">Rapport quotidien PDF</h3>
+            <span className={`settings-status${dailyReportEnabled ? " is-ready" : ""}`}>
+              {dailyReportEnabled ? `Programmé à ${dailyReportTime}` : "Désactivé"}
+            </span>
+          </div>
+          <div className="settings-fields">
+            <label className="settings-clear">
+              <input
+                type="checkbox"
+                checked={dailyReportEnabled}
+                onChange={(event) =>
+                  setDailyReportEnabled(event.target.checked)
+                }
+              />
+              Envoyer le rapport quotidien
+            </label>
+            <label className="token-field">
+              <span>Heure locale du serveur</span>
+              <input
+                type="time"
+                value={dailyReportTime}
+                onChange={(event) => setDailyReportTime(event.target.value)}
+              />
+            </label>
+          </div>
+          <p className="settings-help">
+            Le PDF contient les actions approuvées et les commandes d’enquête.
+          </p>
+          <button
+            className="refresh-button"
+            type="button"
+            onClick={async () => {
+              setReportTestMessage("");
+              const sent = await onTestReport();
+              setReportTestMessage(
+                sent
+                  ? "Rapport de test envoyé."
+                  : "Impossible d’envoyer le rapport de test.",
+              );
+            }}
+          >
+            Envoyer un rapport de test
+          </button>
+          {reportTestMessage ? (
+            <p className="settings-help" role="status">
+              {reportTestMessage}
+            </p>
+          ) : null}
+          <h4>Rapports enregistrés</h4>
+          {reports.length === 0 ? (
+            <p className="settings-help">Aucun rapport enregistré.</p>
+          ) : (
+            <ul>
+              {reports.map((report) => (
+                <li key={report.date}>
+                  <button
+                    className="refresh-button"
+                    type="button"
+                    onClick={() => void onDownloadReport(report.date)}
+                  >
+                    Télécharger {report.date}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <button
+            className="refresh-button"
+            type="button"
+            onClick={() =>
+              void onSave({
+                daily_report_enabled: dailyReportEnabled,
+                daily_report_time: dailyReportTime,
+              })
+            }
+            disabled={saving || !authenticated}
+          >
+            {saving ? "Enregistrement…" : "Enregistrer le rapport"}
+          </button>
         </section>
 
         <p className="settings-security-note">
@@ -346,13 +454,6 @@ export function SettingsPanel({
             {message}
           </p>
         ) : null}
-        <button
-          className="refresh-button settings-save"
-          type="submit"
-          disabled={saving || !apiToken.trim()}
-        >
-          {saving ? "Enregistrement…" : "Enregistrer les paramètres"}
-        </button>
       </form>
     </main>
   );

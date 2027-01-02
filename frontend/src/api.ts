@@ -2,21 +2,12 @@ export type ApiErrorBody = {
   detail?: unknown;
 };
 
-export function apiHeaders(token: string): HeadersInit {
-  return {
-    Authorization: `Bearer ${token}`,
-  };
-}
-
 export async function apiRequest<T>(
   path: string,
-  token: string,
+  _token: string,
   options: RequestInit = {},
 ): Promise<{ response: Response; body: T | unknown }> {
   const headers = new Headers(options.headers);
-  if (token.trim()) {
-    headers.set("Authorization", `Bearer ${token.trim()}`);
-  }
   if (options.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -24,9 +15,34 @@ export async function apiRequest<T>(
   const response = await fetch(path, {
     ...options,
     headers,
+    credentials: "include",
   });
   const body: T | unknown = await response.json().catch(() => null);
   return { response, body };
+}
+
+export function getAuthStatus() {
+  return apiRequest<unknown>("/api/v1/auth/status", "");
+}
+
+export function registerAuth(email: string, password: string) {
+  return apiRequest<unknown>("/api/v1/auth/register", "", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export function loginAuth(email: string, password: string) {
+  return apiRequest<unknown>("/api/v1/auth/login", "", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export function logoutAuth() {
+  return apiRequest<unknown>("/api/v1/auth/logout", "", {
+    method: "POST",
+  });
 }
 
 export function getStatus(token: string) {
@@ -45,6 +61,25 @@ export function saveSettings(
     method: "PUT",
     body: JSON.stringify(payload),
   });
+}
+
+export function getReports(token: string) {
+  return apiRequest<unknown>("/api/v1/reports", token);
+}
+
+export function testReport(token: string) {
+  return apiRequest<unknown>("/api/v1/reports/test", token, {
+    method: "POST",
+  });
+}
+
+export async function downloadReport(_token: string, reportDate: string) {
+  const response = await fetch(
+    `/api/v1/reports/${encodeURIComponent(reportDate)}/download`,
+    { credentials: "include" },
+  );
+  if (!response.ok) throw new Error("Impossible de télécharger le rapport.");
+  return response.blob();
 }
 
 export function startInvestigation(

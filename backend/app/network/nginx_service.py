@@ -57,6 +57,9 @@ class NginxService:
                 "proposal_id": secrets.token_urlsafe(24),
                 "service_state": service_state,
                 "date": datetime.now(timezone.utc).isoformat(),
+                "reason": (
+                    f"Service nginx {service_state}; redémarrage approuvé."
+                ),
             }
             self.app_state.pending_action = pending
             return dict(pending)
